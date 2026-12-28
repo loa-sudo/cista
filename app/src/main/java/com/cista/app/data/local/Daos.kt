@@ -1,0 +1,209 @@
+package com.cista.app.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.TypeConverter
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+class CistaTypeConverters {
+    @TypeConverter fun fromMediaType(v: MediaType): String = v.name
+    @TypeConverter fun toMediaType(v: String): MediaType = MediaType.valueOf(v)
+
+    @TypeConverter fun fromSyncState(v: SyncState): String = v.name
+    @TypeConverter fun toSyncState(v: String): SyncState = SyncState.valueOf(v)
+
+    @TypeConverter fun fromBatchDirection(v: BatchDirection): String = v.name
+    @TypeConverter fun toBatchDirection(v: String): BatchDirection = BatchDirection.valueOf(v)
+
+    @TypeConverter fun fromBatchSortOrder(v: BatchSortOrder): String = v.name
+    @TypeConverter fun toBatchSortOrder(v: String): BatchSortOrder = BatchSortOrder.valueOf(v)
+
+    @TypeConverter fun fromBatchStatus(v: BatchStatus): String = v.name
+    @TypeConverter fun toBatchStatus(v: String): BatchStatus = BatchStatus.valueOf(v)
+}
+
+data class DeviceAlbumSummary(
+    val bucketName: String,
+    val itemCount: Int,
+    val totalBytes: Long,
+    val coverMediaId: String
+)
+
+@Dao
+interface MediaDao {
+    @Query("SELECT * FROM media_items WHERE isTrashed = 0 ORDER BY dateTaken DESC")
+    fun observeActiveMedia(): Flow<List<MediaItemEntity>>
+
+    @Query("SELECT * FROM media_items WHERE isTrashed = 1 ORDER BY trashedAt DESC")
+    fun observeTrashedMedia(): Flow<List<MediaItemEntity>>
+
+    @Query("SELECT * FROM media_items WHERE id = :id LIMIT 1")
+    fun observeById(id: String): Flow<MediaItemEntity?>
+
+    @Query("SELECT * FROM media_items WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): MediaItemEntity?
+
+    @Query("SELECT * FROM media_items WHERE localUri = :localUri LIMIT 1")
+    suspend fun getByLocalUri(localUri: String): MediaItemEntity?
+
+    @Query("SELECT * FROM media_items WHERE sha256 = :sha256 AND (syncState = 'BACKED_UP' OR syncState = 'CLOUD_ONLY') LIMIT 1")
+    suspend fun findBackedUpByHash(sha256: String): MediaItemEntity?
+
+    @Query("SELECT * FROM media_items WHERE isTrashed = 0")
+    suspend fun getAllActive(): List<MediaItemEntity>
+
+    @Query("SELECT * FROM media_items WHERE syncState IN ('BACKED_UP', 'CLOUD_ONLY')")
+    suspend fun getAllBackedUp(): List<MediaItemEntity>
+
+    @Query("SELECT * FROM media_items WHERE syncState = 'BACKED_UP' AND localUri IS NOT NULL AND verifiedAt IS NOT NULL AND isTrashed = 0")
+    fun observeFreeableLocalMedia(): Flow<List<MediaItemEntity>>
+
+    @Query("SELECT * FROM media_items WHERE syncState = 'BACKED_UP' AND localUri IS NOT NULL AND verifiedAt IS NOT NULL AND isTrashed = 0")
+    suspend fun getFreeableLocalMedia(): List<MediaItemEntity>
+
+    @Query(
+        """
+        SELECT bucketName, COUNT(*) as itemCount, SUM(sizeBytes) as totalBytes,
+               (SELECT m2.id FROM media_items m2 WHERE m2.bucketName = media_items.bucketName AND m2.isTrashed = 0 ORDER BY m2.dateTaken DESC LIMIT 1) as coverMediaId
+        FROM media_items
+        WHERE isTrashed = 0
+        GROUP BY bucketName
+        ORDER BY itemCount DESC
+        """
+    )
+    fun observeDeviceAlbums(): Flow<List<DeviceAlbumSummary>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: MediaItemEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<MediaItemEntity>)
+
+    @Update
+    suspend fun update(item: MediaItemEntity)
+
+    @Query("UPDATE media_items SET isFavorite = :favorite WHERE id = :id")
+    suspend fun setFavorite(id: String, favorite: Boolean)
+
+    @Query("UPDATE media_items SET isTrashed = 1, trashedAt = :trashedAt WHERE id IN (:ids)")
+    suspend fun moveToTrash(ids: List<String>, trashedAt: Long)
+
+    @Query("UPDATE media_items SET isTrashed = 0, trashedAt = NULL WHERE id IN (:ids)")
+    suspend fun restoreFromTrash(ids: List<String>)
+
+    @Query("UPDATE media_items SET tagsCsv = :tagsCsv WHERE id = :id")
+    suspend fun updateTags(id: String, tagsCsv: String)
+
+    @Query("UPDATE media_items SET syncState = :state, lastError = :error WHERE id = :id")
+    suspend fun updateSyncState(id: String, state: SyncState, error: String? = null)
+
+    @Query("UPDATE media_items SET localThumbPath = :path WHERE id = :id")
+    suspend fun updateLocalThumbPath(id: String, path: String)
+
+    @Query("UPDATE media_items SET cachedCloudPath = :path WHERE id = :id")
+    suspend fun updateCachedCloudPath(id: String, path: String?)
+
+    @Query("UPDATE media_items SET localUri = NULL, mediaStoreId = NULL, syncState = 'CLOUD_ONLY' WHERE id IN (:ids)")
+    suspend fun markLocalFreed(ids: List<String>)
+
+    @Query("DELETE FROM media_items WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
+
+    @Query("SELECT * FROM media_items WHERE isTrashed = 1 AND trashedAt IS NOT NULL AND trashedAt < :cutoffMillis")
+    suspend fun getExpiredTrash(cutoffMillis: Long): List<MediaItemEntity>
+}
+
+@Dao
+interface ChunkDao {
+    @Query("SELECT * FROM telegram_chunks WHERE mediaId = :mediaId ORDER BY partIndex ASC")
+    suspend fun getChunksForMedia(mediaId: String): List<TelegramChunkEntity>
+
+    @Query("SELECT * FROM telegram_chunks")
+    suspend fun getAllChunks(): List<TelegramChunkEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(chunks: List<TelegramChunkEntity>)
+
+    @Query("DELETE FROM telegram_chunks WHERE mediaId = :mediaId")
+    suspend fun deleteForMedia(mediaId: String)
+}
+
+@Dao
+interface AlbumDao {
+    @Query("SELECT * FROM virtual_albums ORDER BY createdAt DESC")
+    fun observeAlbums(): Flow<List<VirtualAlbumEntity>>
+
+    @Query("SELECT * FROM virtual_albums")
+    suspend fun getAllAlbums(): List<VirtualAlbumEntity>
+
+    @Query("SELECT * FROM album_media_cross_ref")
+    fun observeAllLinks(): Flow<List<AlbumMediaCrossRef>>
+
+    @Query("SELECT * FROM album_media_cross_ref")
+    suspend fun getAllLinks(): List<AlbumMediaCrossRef>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAlbum(album: VirtualAlbumEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun addMediaToAlbum(links: List<AlbumMediaCrossRef>)
+
+    @Query("DELETE FROM album_media_cross_ref WHERE albumId = :albumId AND mediaId = :mediaId")
+    suspend fun removeMediaFromAlbum(albumId: String, mediaId: String)
+
+    @Query("DELETE FROM virtual_albums WHERE id = :albumId")
+    suspend fun deleteAlbum(albumId: String)
+
+    @Query("DELETE FROM album_media_cross_ref WHERE albumId = :albumId")
+    suspend fun deleteLinksForAlbum(albumId: String)
+}
+
+@Dao
+interface BatchDao {
+    @Query("SELECT * FROM batch_jobs ORDER BY createdAt DESC")
+    fun observeJobs(): Flow<List<BatchJobEntity>>
+
+    @Query("SELECT * FROM batch_jobs WHERE id = :jobId LIMIT 1")
+    suspend fun getJob(jobId: String): BatchJobEntity?
+
+    @Query("SELECT * FROM batch_jobs WHERE status IN ('RUNNING', 'PAUSED') ORDER BY updatedAt DESC LIMIT 1")
+    fun observeActiveJob(): Flow<BatchJobEntity?>
+
+    @Query("SELECT * FROM batch_job_items WHERE jobId = :jobId ORDER BY orderIndex ASC")
+    suspend fun getItemsForJob(jobId: String): List<BatchJobItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertJob(job: BatchJobEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertItems(items: List<BatchJobItemEntity>)
+
+    @Query("UPDATE batch_jobs SET status = :status, statusMessage = :message, updatedAt = :updatedAt WHERE id = :jobId")
+    suspend fun updateJobStatus(jobId: String, status: BatchStatus, message: String?, updatedAt: Long)
+
+    @Query(
+        """
+        UPDATE batch_jobs
+        SET completedItems = :completed, failedItems = :failed, transferredBytes = :transferredBytes,
+            currentFileName = :currentFileName, currentFileProgress = :currentProgress,
+            statusMessage = :statusMessage, updatedAt = :updatedAt
+        WHERE id = :jobId
+        """
+    )
+    suspend fun updateJobProgress(
+        jobId: String,
+        completed: Int,
+        failed: Int,
+        transferredBytes: Long,
+        currentFileName: String?,
+        currentProgress: Float,
+        statusMessage: String?,
+        updatedAt: Long
+    )
+
+    @Query("UPDATE batch_job_items SET state = :state, errorMessage = :error WHERE jobId = :jobId AND mediaId = :mediaId")
+    suspend fun updateItemState(jobId: String, mediaId: String, state: String, error: String? = null)
+}

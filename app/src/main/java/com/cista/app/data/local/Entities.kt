@@ -1,0 +1,167 @@
+package com.cista.app.data.local
+
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+enum class MediaType {
+    PHOTO,
+    VIDEO
+}
+
+enum class SyncState {
+    LOCAL_ONLY,
+    QUEUED,
+    UPLOADING,
+    BACKED_UP,
+    CLOUD_ONLY,
+    DOWNLOADING,
+    FAILED
+}
+
+enum class BatchDirection {
+    UPLOAD,
+    DOWNLOAD
+}
+
+enum class BatchSortOrder {
+    NEWEST_FIRST,
+    OLDEST_FIRST
+}
+
+enum class BatchStatus {
+    IDLE,
+    RUNNING,
+    PAUSED,
+    COMPLETED,
+    FAILED,
+    CANCELLED
+}
+
+@Entity(
+    tableName = "media_items",
+    indices = [
+        Index(value = ["sha256"]),
+        Index(value = ["localUri"]),
+        Index(value = ["syncState"]),
+        Index(value = ["bucketName"]),
+        Index(value = ["dateTaken"]),
+        Index(value = ["isTrashed"])
+    ]
+)
+data class MediaItemEntity(
+    @PrimaryKey
+    val id: String,
+    val localUri: String? = null,
+    val mediaStoreId: Long? = null,
+    val fileName: String,
+    val mimeType: String,
+    val mediaType: MediaType,
+    val sizeBytes: Long,
+    val width: Int = 0,
+    val height: Int = 0,
+    val durationMs: Long = 0L,
+    val dateTaken: Long,
+    val dateAdded: Long,
+    val bucketName: String = "Cámara",
+    val sha256: String? = null,
+    val syncState: SyncState = SyncState.LOCAL_ONLY,
+    val telegramMessageId: Long? = null,
+    val telegramFileId: String? = null,
+    val telegramThumbFileId: String? = null,
+    val telegramTopicId: Int? = null,
+    val isChunked: Boolean = false,
+    val chunkCount: Int = 1,
+    val localThumbPath: String? = null,
+    val cachedCloudPath: String? = null,
+    val isFavorite: Boolean = false,
+    val isTrashed: Boolean = false,
+    val trashedAt: Long? = null,
+    val tagsCsv: String = "",
+    val metadataJson: String? = null,
+    val lastError: String? = null,
+    val verifiedAt: Long? = null
+) {
+    val hasLocalCopy: Boolean
+        get() = !localUri.isNullOrBlank()
+
+    val isInCloud: Boolean
+        get() = syncState == SyncState.BACKED_UP ||
+            syncState == SyncState.CLOUD_ONLY ||
+            syncState == SyncState.DOWNLOADING ||
+            (telegramMessageId != null && (telegramFileId != null || isChunked))
+
+    val tagsList: List<String>
+        get() = tagsCsv.split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+}
+
+@Entity(
+    tableName = "telegram_chunks",
+    primaryKeys = ["mediaId", "partIndex"],
+    indices = [Index(value = ["mediaId"])]
+)
+data class TelegramChunkEntity(
+    val mediaId: String,
+    val partIndex: Int,
+    val totalParts: Int,
+    val fileId: String,
+    val messageId: Long,
+    val sizeBytes: Long,
+    val partSha256: String
+)
+
+@Entity(tableName = "virtual_albums")
+data class VirtualAlbumEntity(
+    @PrimaryKey
+    val id: String,
+    val name: String,
+    val createdAt: Long
+)
+
+@Entity(
+    tableName = "album_media_cross_ref",
+    primaryKeys = ["albumId", "mediaId"],
+    indices = [Index(value = ["mediaId"])]
+)
+data class AlbumMediaCrossRef(
+    val albumId: String,
+    val mediaId: String
+)
+
+@Entity(tableName = "batch_jobs")
+data class BatchJobEntity(
+    @PrimaryKey
+    val id: String,
+    val title: String,
+    val direction: BatchDirection,
+    val status: BatchStatus,
+    val sortOrder: BatchSortOrder,
+    val wifiOnly: Boolean,
+    val maxFiles: Int,
+    val maxTotalBytes: Long,
+    val totalItems: Int,
+    val completedItems: Int = 0,
+    val failedItems: Int = 0,
+    val totalBytes: Long,
+    val transferredBytes: Long = 0L,
+    val currentFileName: String? = null,
+    val currentFileProgress: Float = 0f,
+    val statusMessage: String? = null,
+    val createdAt: Long,
+    val updatedAt: Long
+)
+
+@Entity(
+    tableName = "batch_job_items",
+    primaryKeys = ["jobId", "mediaId"],
+    indices = [Index(value = ["jobId", "orderIndex"])]
+)
+data class BatchJobItemEntity(
+    val jobId: String,
+    val mediaId: String,
+    val orderIndex: Int,
+    val state: String = "PENDING", // PENDING, RUNNING, DONE, FAILED, SKIPPED
+    val errorMessage: String? = null
+)
