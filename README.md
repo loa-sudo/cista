@@ -13,16 +13,18 @@
 
 ## 📲 Cómo descargar e instalar Cista. en tu teléfono Android
 
-> **Requisito:** Teléfono Android 8.0 o superior y una cuenta de Telegram.
+> **Requisito:** Teléfono Android 8.0 o superior y una cuenta de Telegram.  
+> Como este repositorio es privado, asegúrate de tener sesión iniciada en GitHub (`loa-sudo`) en el navegador de tu teléfono.
 
-1. Abre este repositorio desde el navegador de tu teléfono (asegúrate de tener sesión iniciada en GitHub porque el repositorio es privado) y entra a la sección **[Releases](https://github.com/loa-sudo/cista/releases/latest)**.
-2. En el apartado **Assets**, toca el archivo **`cista-v1.0.0.apk`** para descargarlo.
-3. Cuando termine la descarga, toca la notificación o abre el archivo desde tu app de **Descargas / Archivos**.
-4. Si Android muestra un aviso de seguridad (*"Por tu seguridad, tu teléfono no puede instalar apps desconocidas de esta fuente"*):
+1. Toca el enlace directo de descarga desde tu teléfono:
+   - 👉 **[Descargar `cista-v1.0.0.apk` (descarga directa)](https://github.com/loa-sudo/cista/raw/apk-downloads/cista-v1.0.0.apk)**
+   - *(Alternativa si tu navegador abre vista previa: abre [`cista-v1.0.0.apk` en GitHub](https://github.com/loa-sudo/cista/blob/apk-downloads/cista-v1.0.0.apk) y pulsa **Download raw file** / ícono de descarga).*
+2. Cuando termine la descarga (23 MB), toca la notificación o abre el archivo desde tu app de **Descargas / Archivos**.
+3. Si Android muestra un aviso de seguridad (*"Por tu seguridad, tu teléfono no puede instalar apps desconocidas de esta fuente"*):
    - Toca **Configuración / Ajustes**.
    - Activa **Permitir desde esta fuente** para tu navegador o gestor de archivos.
    - Vuelve atrás y toca **Instalar**.
-5. Abre **Cista.** (verás el ícono de la libélula) y concede el permiso de acceso a **Fotos y videos** cuando lo solicite.
+4. Abre **Cista.** (verás el ícono de la libélula) y concede el permiso de acceso a **Fotos y videos** cuando lo solicite.
 
 ---
 
