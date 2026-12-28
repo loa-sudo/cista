@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="128" height="128" role="img" aria-label="Logo libélula de Cista.">
+  <rect width="108" height="108" rx="24" fill="#1C1917" />
+  <!-- Upper wings -->
+  <path fill="#F5F0E8" d="M52,44 C46,37 33,31 27,34 C24,36 27,43 37,45 C44,46 50,46 52,45 Z" />
+  <path fill="#F5F0E8" d="M56,44 C62,37 75,31 81,34 C84,36 81,43 71,45 C64,46 58,46 56,45 Z" />
+  <!-- Subtle upper wing veins -->
+  <path fill="none" stroke="#D97757" stroke-opacity="0.45" stroke-width="1.0" stroke-linecap="round" d="M50,43.5 C43,40 35,37 29,36" />
+  <path fill="none" stroke="#D97757" stroke-opacity="0.45" stroke-width="1.0" stroke-linecap="round" d="M58,43.5 C65,40 73,37 79,36" />
+  <!-- Lower wings -->
+  <path fill="#E6DDD0" d="M52,48 C45,48 33,50 31,54 C30,57 36,60 44,57 C49,55 52,51 52,49 Z" />
+  <path fill="#E6DDD0" d="M56,48 C63,48 75,50 77,54 C78,57 72,60 64,57 C59,55 56,51 56,49 Z" />
+  <!-- Head -->
+  <circle cx="54" cy="34.5" r="3.5" fill="#E48464" />
+  <!-- Thorax -->
+  <path fill="#D97757" d="M54,39 C57.2,39 58.2,43 57.5,47.5 C56.8,51 55.6,52.5 54,52.5 C52.4,52.5 51.2,51 50.5,47.5 C49.8,43 50.8,39 54,39 Z" />
+  <!-- Tail / abdomen -->
+  <path fill="#E48464" d="M52.3,53.5 L55.7,53.5 L55.0,75.5 C54.9,76.8 53.1,76.8 53.0,75.5 Z" />
+  <!-- Tail segments -->
+  <path fill="none" stroke="#1C1917" stroke-opacity="0.55" stroke-width="1.0" d="M52.4,59 L55.6,59 M52.6,64.5 L55.4,64.5 M52.8,70 L55.2,70" />
+</svg>

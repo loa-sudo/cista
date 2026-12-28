@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -51,8 +52,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.cista.app.R
 import com.cista.app.core.HumanError
 import com.cista.app.data.telegram.DetectedChat
 import com.cista.app.ui.CistaViewModel
@@ -164,10 +167,20 @@ private fun Step1BotToken(
     onOpenBotFather: () -> Unit,
     onValidate: () -> Unit
 ) {
-    Text(
-        text = "1. Crea tu bot personal en Telegram",
-        style = MaterialTheme.typography.headlineSmall
-    )
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.ic_cista_dragonfly),
+            contentDescription = "Logo libélula de Cista.",
+            modifier = Modifier.size(48.dp)
+        )
+        Text(
+            text = "1. Crea tu bot personal en Telegram",
+            style = MaterialTheme.typography.headlineSmall
+        )
+    }
     Text(
         text = "Tus fotos y videos viajarán directo desde tu teléfono a tu propio canal o grupo privado, sin servidores intermedios ni suscripciones.",
         style = MaterialTheme.typography.bodyMedium,

@@ -1,5 +1,6 @@
 package com.cista.app.ui.gallery
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,8 +53,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.cista.app.R
 import com.cista.app.core.Formatters
 import com.cista.app.data.local.MediaItemEntity
 import com.cista.app.ui.CistaViewModel
@@ -128,11 +131,21 @@ fun GalleryScreen(
                     if (albumScopeTitle != null) {
                         Text(albumScopeTitle, fontWeight = FontWeight.Bold)
                     } else {
-                        Text(
-                            text = "Cista.",
-                            style = MaterialTheme.typography.headlineLarge,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_cista_dragonfly),
+                                contentDescription = "Logo de Cista.",
+                                modifier = Modifier.size(30.dp)
+                            )
+                            Text(
+                                text = "Cista.",
+                                style = MaterialTheme.typography.headlineLarge,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
                     }
                 },
                 navigationIcon = {
