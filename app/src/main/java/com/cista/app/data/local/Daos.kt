@@ -15,6 +15,9 @@ class CistaTypeConverters {
     @TypeConverter fun fromSyncState(v: SyncState): String = v.name
     @TypeConverter fun toSyncState(v: String): SyncState = SyncState.valueOf(v)
 
+    @TypeConverter fun fromDsiMark(v: DsiMark): String = v.name
+    @TypeConverter fun toDsiMark(v: String): DsiMark = runCatching { DsiMark.valueOf(v) }.getOrDefault(DsiMark.NONE)
+
     @TypeConverter fun fromBatchDirection(v: BatchDirection): String = v.name
     @TypeConverter fun toBatchDirection(v: String): BatchDirection = BatchDirection.valueOf(v)
 
@@ -28,6 +31,7 @@ class CistaTypeConverters {
 data class DeviceAlbumSummary(
     val bucketName: String,
     val itemCount: Int,
+    val backedUpCount: Int,
     val totalBytes: Long,
     val coverMediaId: String
 )
@@ -58,6 +62,9 @@ interface MediaDao {
     @Query("SELECT * FROM media_items WHERE syncState IN ('BACKED_UP', 'CLOUD_ONLY')")
     suspend fun getAllBackedUp(): List<MediaItemEntity>
 
+    @Query("SELECT * FROM media_items WHERE isTrashed = 0 AND analyzedAt IS NULL")
+    suspend fun getUnanalyzedMedia(): List<MediaItemEntity>
+
     @Query("SELECT * FROM media_items WHERE syncState = 'BACKED_UP' AND localUri IS NOT NULL AND verifiedAt IS NOT NULL AND isTrashed = 0")
     fun observeFreeableLocalMedia(): Flow<List<MediaItemEntity>>
 
@@ -66,7 +73,10 @@ interface MediaDao {
 
     @Query(
         """
-        SELECT bucketName, COUNT(*) as itemCount, SUM(sizeBytes) as totalBytes,
+        SELECT bucketName,
+               COUNT(*) as itemCount,
+               SUM(CASE WHEN syncState IN ('BACKED_UP', 'CLOUD_ONLY') THEN 1 ELSE 0 END) as backedUpCount,
+               SUM(sizeBytes) as totalBytes,
                (SELECT m2.id FROM media_items m2 WHERE m2.bucketName = media_items.bucketName AND m2.isTrashed = 0 ORDER BY m2.dateTaken DESC LIMIT 1) as coverMediaId
         FROM media_items
         WHERE isTrashed = 0
@@ -85,8 +95,14 @@ interface MediaDao {
     @Update
     suspend fun update(item: MediaItemEntity)
 
-    @Query("UPDATE media_items SET isFavorite = :favorite WHERE id = :id")
-    suspend fun setFavorite(id: String, favorite: Boolean)
+    @Query("UPDATE media_items SET dsiMark = :mark, isFavorite = :isFav WHERE id = :id")
+    suspend fun setDsiMark(id: String, mark: DsiMark, isFav: Boolean)
+
+    @Query("UPDATE media_items SET dsiMark = :mark, isFavorite = :isFav WHERE id IN (:ids)")
+    suspend fun setDsiMarkForIds(ids: List<String>, mark: DsiMark, isFav: Boolean)
+
+    @Query("UPDATE media_items SET dominantColor = :color, aiLabelsCsv = :labelsCsv, analyzedAt = :analyzedAt WHERE id = :id")
+    suspend fun updateVisualAnalysis(id: String, color: String?, labelsCsv: String, analyzedAt: Long)
 
     @Query("UPDATE media_items SET isTrashed = 1, trashedAt = :trashedAt WHERE id IN (:ids)")
     suspend fun moveToTrash(ids: List<String>, trashedAt: Long)
@@ -99,6 +115,9 @@ interface MediaDao {
 
     @Query("UPDATE media_items SET syncState = :state, lastError = :error WHERE id = :id")
     suspend fun updateSyncState(id: String, state: SyncState, error: String? = null)
+
+    @Query("UPDATE media_items SET sha256 = :sha256 WHERE id = :id")
+    suspend fun updateSha256(id: String, sha256: String)
 
     @Query("UPDATE media_items SET localThumbPath = :path WHERE id = :id")
     suspend fun updateLocalThumbPath(id: String, path: String)
@@ -123,6 +142,9 @@ interface ChunkDao {
 
     @Query("SELECT * FROM telegram_chunks")
     suspend fun getAllChunks(): List<TelegramChunkEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(chunk: TelegramChunkEntity)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(chunks: List<TelegramChunkEntity>)
@@ -171,6 +193,12 @@ interface BatchDao {
 
     @Query("SELECT * FROM batch_jobs WHERE status IN ('RUNNING', 'PAUSED') ORDER BY updatedAt DESC LIMIT 1")
     fun observeActiveJob(): Flow<BatchJobEntity?>
+
+    @Query("SELECT * FROM batch_jobs WHERE status = 'PAUSED' AND isAutoScheduled = 1 ORDER BY updatedAt DESC LIMIT 1")
+    suspend fun getLatestPausedAutoJob(): BatchJobEntity?
+
+    @Query("SELECT * FROM batch_jobs WHERE status = 'RUNNING' ORDER BY updatedAt DESC LIMIT 1")
+    suspend fun getLatestRunningJob(): BatchJobEntity?
 
     @Query("SELECT * FROM batch_job_items WHERE jobId = :jobId ORDER BY orderIndex ASC")
     suspend fun getItemsForJob(jobId: String): List<BatchJobItemEntity>

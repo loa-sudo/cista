@@ -20,11 +20,13 @@ import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Eco
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -43,9 +45,13 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.request.videoFrameMillis
 import com.cista.app.core.Formatters
+import com.cista.app.data.local.DsiMark
 import com.cista.app.data.local.MediaItemEntity
 import com.cista.app.data.local.MediaType
 import com.cista.app.data.local.SyncState
+import com.cista.app.ui.theme.DsiCloverColor
+import com.cista.app.ui.theme.DsiHeartColor
+import com.cista.app.ui.theme.DsiStarColor
 import com.cista.app.ui.theme.StatusBackedUp
 import com.cista.app.ui.theme.StatusCloudOnly
 import com.cista.app.ui.theme.StatusError
@@ -115,7 +121,7 @@ fun MediaThumbCard(
                 contentDescription = "Solo en Telegram",
                 tint = StatusCloudOnly.copy(alpha = 0.7f),
                 modifier = Modifier
-                    .size(30.dp)
+                    .size(28.dp)
                     .align(Alignment.Center)
             )
         }
@@ -148,17 +154,26 @@ fun MediaThumbCard(
             }
         }
 
-        // Favorite heart (bottom-left)
-        if (item.isFavorite) {
-            Icon(
-                imageVector = Icons.Default.Favorite,
-                contentDescription = "Favorito",
-                tint = Color(0xFFFF5C77),
+        // Nintendo DSi exclusive mark badge (bottom-left)
+        val mark = item.effectiveMark
+        if (mark != DsiMark.NONE) {
+            val (markIcon, markColor) = dsiMarkVisual(mark)
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(5.dp)
-                    .size(15.dp)
-            )
+                    .padding(4.dp)
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.55f))
+            ) {
+                Icon(
+                    imageVector = markIcon,
+                    contentDescription = mark.label,
+                    tint = markColor,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
         }
 
         // Discrete sync state badge (bottom-right)
@@ -167,7 +182,7 @@ fun MediaThumbCard(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(5.dp)
+                .padding(4.dp)
                 .size(20.dp)
                 .clip(CircleShape)
                 .background(badgeColor.copy(alpha = 0.90f))
@@ -186,7 +201,7 @@ fun MediaThumbCard(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(5.dp)
+                    .padding(4.dp)
                     .size(22.dp)
                     .clip(CircleShape)
                     .background(
@@ -205,6 +220,15 @@ fun MediaThumbCard(
                 }
             }
         }
+    }
+}
+
+fun dsiMarkVisual(mark: DsiMark): Pair<ImageVector, Color> {
+    return when (mark) {
+        DsiMark.HEART -> Icons.Default.Favorite to DsiHeartColor
+        DsiMark.CLOVER -> Icons.Default.Eco to DsiCloverColor
+        DsiMark.STAR -> Icons.Default.Star to DsiStarColor
+        DsiMark.NONE -> Icons.Default.Favorite to Color.Gray
     }
 }
 

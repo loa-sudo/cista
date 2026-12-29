@@ -4,6 +4,7 @@ import android.content.Context
 import com.cista.app.data.local.AlbumDao
 import com.cista.app.data.local.AlbumMediaCrossRef
 import com.cista.app.data.local.ChunkDao
+import com.cista.app.data.local.DsiMark
 import com.cista.app.data.local.MediaDao
 import com.cista.app.data.local.MediaItemEntity
 import com.cista.app.data.local.MediaType
@@ -53,6 +54,9 @@ data class CloudIndexedMedia(
     val chunkCount: Int = 1,
     val chunks: List<CloudIndexedChunk> = emptyList(),
     val isFavorite: Boolean = false,
+    val dsiMark: String = "NONE",
+    val dominantColor: String? = null,
+    val aiLabelsCsv: String = "",
     val isTrashed: Boolean = false,
     val trashedAt: Long? = null,
     val tagsCsv: String = "",
@@ -166,7 +170,10 @@ class IndexSyncManager(
                             partSha256 = c.partSha256
                         )
                     },
-                    isFavorite = entity.isFavorite,
+                    isFavorite = entity.effectiveMark == DsiMark.HEART,
+                    dsiMark = entity.effectiveMark.name,
+                    dominantColor = entity.dominantColor,
+                    aiLabelsCsv = entity.aiLabelsCsv,
                     isTrashed = entity.isTrashed,
                     trashedAt = entity.trashedAt,
                     tagsCsv = entity.tagsCsv,
@@ -257,8 +264,13 @@ class IndexSyncManager(
             val mediaType = runCatching { MediaType.valueOf(cloud.mediaType) }
                 .getOrDefault(MediaType.PHOTO)
 
+            val cloudMark = runCatching { DsiMark.valueOf(cloud.dsiMark) }
+                .getOrDefault(DsiMark.NONE)
+                .let { if (it == DsiMark.NONE && cloud.isFavorite) DsiMark.HEART else it }
+
             val merged = if (localMatch != null && localMatch.hasLocalCopy) {
                 matchedLocal++
+                val resolvedMark = if (localMatch.effectiveMark != DsiMark.NONE) localMatch.effectiveMark else cloudMark
                 localMatch.copy(
                     sha256 = cloud.sha256 ?: localMatch.sha256,
                     syncState = SyncState.BACKED_UP,
@@ -268,7 +280,10 @@ class IndexSyncManager(
                     telegramTopicId = cloud.telegramTopicId,
                     isChunked = cloud.isChunked,
                     chunkCount = cloud.chunkCount,
-                    isFavorite = localMatch.isFavorite || cloud.isFavorite,
+                    isFavorite = resolvedMark == DsiMark.HEART,
+                    dsiMark = resolvedMark,
+                    dominantColor = localMatch.dominantColor ?: cloud.dominantColor,
+                    aiLabelsCsv = localMatch.aiLabelsCsv.ifBlank { cloud.aiLabelsCsv },
                     tagsCsv = cloud.tagsCsv.ifBlank { localMatch.tagsCsv },
                     metadataJson = cloud.metadataJson ?: localMatch.metadataJson,
                     verifiedAt = cloud.verifiedAt ?: System.currentTimeMillis()
@@ -299,7 +314,10 @@ class IndexSyncManager(
                     chunkCount = cloud.chunkCount,
                     localThumbPath = localMatch?.localThumbPath,
                     cachedCloudPath = localMatch?.cachedCloudPath,
-                    isFavorite = cloud.isFavorite,
+                    isFavorite = cloudMark == DsiMark.HEART,
+                    dsiMark = cloudMark,
+                    dominantColor = cloud.dominantColor,
+                    aiLabelsCsv = cloud.aiLabelsCsv,
                     isTrashed = cloud.isTrashed,
                     trashedAt = cloud.trashedAt,
                     tagsCsv = cloud.tagsCsv,

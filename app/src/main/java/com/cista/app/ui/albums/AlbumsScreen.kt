@@ -17,21 +17,27 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Eco
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.RestoreFromTrash
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -48,14 +54,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.cista.app.core.Formatters
+import com.cista.app.data.local.DsiMark
 import com.cista.app.data.local.SyncState
 import com.cista.app.domain.TrashDeletionScope
 import com.cista.app.ui.CistaViewModel
-import com.cista.app.ui.GalleryFilter
+import com.cista.app.ui.QuickGalleryChip
+import com.cista.app.ui.theme.DsiCloverColor
+import com.cista.app.ui.theme.DsiHeartColor
+import com.cista.app.ui.theme.DsiStarColor
+import com.cista.app.ui.theme.StatusBackedUp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -73,7 +85,9 @@ fun AlbumsScreen(
     var showTrashSheet by remember { mutableStateOf(false) }
     var showEmptyTrashScopeDialog by remember { mutableStateOf(false) }
 
-    val favCount = remember(allMedia) { allMedia.count { it.isFavorite } }
+    val heartCount = remember(allMedia) { allMedia.count { it.effectiveMark == DsiMark.HEART } }
+    val cloverCount = remember(allMedia) { allMedia.count { it.effectiveMark == DsiMark.CLOVER } }
+    val starCount = remember(allMedia) { allMedia.count { it.effectiveMark == DsiMark.STAR } }
     val cloudOnlyCount = remember(allMedia) { allMedia.count { it.syncState == SyncState.CLOUD_ONLY } }
 
     Scaffold(
@@ -97,7 +111,7 @@ fun AlbumsScreen(
             modifier = Modifier.fillMaxSize()
         ) {
             item {
-                Text("Accesos rápidos", style = MaterialTheme.typography.titleMedium)
+                Text("Marcadores Nintendo DSi", style = MaterialTheme.typography.titleMedium)
             }
             item {
                 Row(
@@ -105,31 +119,66 @@ fun AlbumsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     SmartCollectionTile(
-                        title = "Favoritos",
-                        subtitle = "$favCount elem.",
+                        title = "Corazón",
+                        subtitle = "$heartCount elem.",
                         icon = Icons.Default.Favorite,
+                        iconTint = DsiHeartColor,
                         onClick = {
                             viewModel.clearAlbumScope()
-                            viewModel.setFilter(GalleryFilter.FAVORITES)
+                            viewModel.setQuickChip(QuickGalleryChip.HEART)
                             onNavigateToGallery()
                         },
                         modifier = Modifier.weight(1f)
                     )
                     SmartCollectionTile(
-                        title = "Solo nube",
+                        title = "Trébol",
+                        subtitle = "$cloverCount elem.",
+                        icon = Icons.Default.Eco,
+                        iconTint = DsiCloverColor,
+                        onClick = {
+                            viewModel.clearAlbumScope()
+                            viewModel.setQuickChip(QuickGalleryChip.CLOVER)
+                            onNavigateToGallery()
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    SmartCollectionTile(
+                        title = "Estrella",
+                        subtitle = "$starCount elem.",
+                        icon = Icons.Default.Star,
+                        iconTint = DsiStarColor,
+                        onClick = {
+                            viewModel.clearAlbumScope()
+                            viewModel.setQuickChip(QuickGalleryChip.STAR)
+                            onNavigateToGallery()
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            item {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    SmartCollectionTile(
+                        title = "Solo en Telegram",
                         subtitle = "$cloudOnlyCount elem.",
                         icon = Icons.Default.Cloud,
+                        iconTint = MaterialTheme.colorScheme.primary,
                         onClick = {
                             viewModel.clearAlbumScope()
-                            viewModel.setFilter(GalleryFilter.CLOUD_ONLY)
+                            viewModel.setQuickChip(QuickGalleryChip.CLOUD_ONLY)
                             onNavigateToGallery()
                         },
                         modifier = Modifier.weight(1f)
                     )
                     SmartCollectionTile(
-                        title = "Papelera",
+                        title = "Papelera (30 días)",
                         subtitle = "${trashed.size} elem.",
                         icon = Icons.Default.DeleteOutline,
+                        iconTint = MaterialTheme.colorScheme.secondary,
                         onClick = { showTrashSheet = true },
                         modifier = Modifier.weight(1f)
                     )
@@ -162,7 +211,7 @@ fun AlbumsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                viewModel.setFilter(GalleryFilter.ALL)
+                                viewModel.setQuickChip(QuickGalleryChip.ALL)
                                 viewModel.openVirtualAlbum(album.id)
                                 onNavigateToGallery()
                             }
@@ -191,34 +240,59 @@ fun AlbumsScreen(
 
             item {
                 Spacer(modifier = Modifier.height(6.dp))
-                Text("Carpetas del teléfono", style = MaterialTheme.typography.titleMedium)
+                Text("Carpetas del teléfono (respaldo rápido)", style = MaterialTheme.typography.titleMedium)
             }
 
             items(deviceAlbums, key = { it.bucketName }) { folder ->
+                val pending = (folder.itemCount - folder.backedUpCount).coerceAtLeast(0)
+                val ratio = if (folder.itemCount > 0) folder.backedUpCount.toFloat() / folder.itemCount.toFloat() else 0f
                 Card(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
-                            viewModel.setFilter(GalleryFilter.ALL)
+                            viewModel.setQuickChip(QuickGalleryChip.ALL)
                             viewModel.openDeviceAlbum(folder.bucketName)
                             onNavigateToGallery()
                         }
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(14.dp)
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(folder.bucketName, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "${folder.itemCount} elementos · ${Formatters.formatBytes(folder.totalBytes)}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(folder.bucketName, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "${folder.backedUpCount} de ${folder.itemCount} respaldados · ${Formatters.formatBytes(folder.totalBytes)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (pending > 0) {
+                                FilledTonalButton(
+                                    onClick = { viewModel.backupFolderNow(folder.bucketName) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Respaldar", style = MaterialTheme.typography.labelMedium)
+                                }
+                            } else {
+                                Icon(
+                                    Icons.Default.CheckCircle,
+                                    contentDescription = "Carpeta respaldada",
+                                    tint = StatusBackedUp,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
                         }
+                        LinearProgressIndicator(
+                            progress = { ratio.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
             }
@@ -368,6 +442,7 @@ private fun SmartCollectionTile(
     title: String,
     subtitle: String,
     icon: ImageVector,
+    iconTint: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -380,7 +455,7 @@ private fun SmartCollectionTile(
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Icon(icon, contentDescription = null, tint = iconTint)
             Text(title, fontWeight = FontWeight.SemiBold, maxLines = 1)
             Text(subtitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

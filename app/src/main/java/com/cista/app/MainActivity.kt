@@ -5,11 +5,13 @@ import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,7 +21,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Collections
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
@@ -42,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -51,6 +53,7 @@ import com.cista.app.core.BiometricLockHelper
 import com.cista.app.core.CistaApp
 import com.cista.app.data.local.MediaItemEntity
 import com.cista.app.ui.CistaViewModel
+import com.cista.app.ui.MainNavTab
 import com.cista.app.ui.albums.AlbumsScreen
 import com.cista.app.ui.batches.BatchesScreen
 import com.cista.app.ui.gallery.GalleryScreen
@@ -59,12 +62,18 @@ import com.cista.app.ui.settings.SettingsScreen
 import com.cista.app.ui.theme.CistaTheme
 import com.cista.app.ui.viewer.MediaViewerScreen
 
-private enum class BottomTab(val label: String, val icon: ImageVector) {
-    GALLERY("Galería", Icons.Default.PhotoLibrary),
-    ALBUMS("Álbumes", Icons.Default.Collections),
-    BATCHES("Lotes", Icons.Default.CloudUpload),
-    SETTINGS("Ajustes", Icons.Default.Settings)
-}
+private data class BottomTabMeta(
+    val tab: MainNavTab,
+    val label: String,
+    val icon: ImageVector
+)
+
+private val bottomTabs = listOf(
+    BottomTabMeta(MainNavTab.GALLERY, "Galería", Icons.Default.PhotoLibrary),
+    BottomTabMeta(MainNavTab.ALBUMS, "Álbumes", Icons.Default.Collections),
+    BottomTabMeta(MainNavTab.BATCHES, "Lotes", Icons.Default.CloudUpload),
+    BottomTabMeta(MainNavTab.SETTINGS, "Ajustes", Icons.Default.Settings)
+)
 
 class MainActivity : FragmentActivity() {
 
@@ -75,8 +84,12 @@ class MainActivity : FragmentActivity() {
         val container = (application as CistaApp).container
 
         setContent {
-            CistaTheme {
-                val vm: CistaViewModel = viewModel(factory = CistaViewModel.factory(container))
+            val vm: CistaViewModel = viewModel(factory = CistaViewModel.factory(container))
+            val config by vm.config.collectAsState()
+            CistaTheme(
+                preset = config.themePreset,
+                appearanceMode = config.appearanceMode
+            ) {
                 CistaRootHost(activity = this, viewModel = vm)
             }
         }
@@ -91,12 +104,16 @@ private fun CistaRootHost(
     val context = LocalContext.current
     val config by viewModel.config.collectAsState()
     val snackbarMsg by viewModel.snackbarMessage.collectAsState()
-    val snackbarHostState = remember { SnackbarHostState() }
+    val currentTab by viewModel.currentTab.collectAsState()
+    val showOnboarding by viewModel.showOnboarding.collectAsState()
+    val viewerMediaId by viewModel.viewerMediaId.collectAsState()
+    val unlocked by viewModel.isUnlocked.collectAsState()
+    val selectedIds by viewModel.selectedIds.collectAsState()
+    val showSearchBar by viewModel.showSearchBar.collectAsState()
+    val activeBucket by viewModel.activeBucketFilter.collectAsState()
+    val activeVirtualAlbumId by viewModel.activeVirtualAlbumId.collectAsState()
 
-    var unlocked by remember { mutableStateOf(!config.biometricLockEnabled) }
-    var currentTab by remember { mutableStateOf(BottomTab.GALLERY) }
-    var showOnboarding by remember { mutableStateOf(!config.isConfigured) }
-    var viewerMediaId by remember { mutableStateOf<String?>(null) }
+    val snackbarHostState = remember { SnackbarHostState() }
     var pendingFreeSpaceItems by remember { mutableStateOf<List<MediaItemEntity>>(emptyList()) }
 
     val requiredMediaPermissions = remember { buildRequiredPermissions() }
@@ -139,9 +156,32 @@ private fun CistaRootHost(
         if (config.biometricLockEnabled && !unlocked && BiometricLockHelper.isAvailable(activity)) {
             BiometricLockHelper.authenticate(
                 activity = activity,
-                onSuccess = { unlocked = true },
+                onSuccess = { viewModel.markUnlocked() },
                 onError = {}
             )
+        }
+    }
+
+    // Hierarchical BackHandler so back gestures NEVER unexpectedly close the app or lose scroll position
+    BackHandler(
+        enabled = viewerMediaId != null ||
+            showOnboarding ||
+            selectedIds.isNotEmpty() ||
+            showSearchBar ||
+            activeBucket != null ||
+            activeVirtualAlbumId != null ||
+            currentTab != MainNavTab.GALLERY
+    ) {
+        when {
+            viewerMediaId != null -> viewModel.closeViewer()
+            showOnboarding -> viewModel.closeOnboarding()
+            selectedIds.isNotEmpty() -> viewModel.clearSelection()
+            showSearchBar -> viewModel.setShowSearchBar(false)
+            activeBucket != null || activeVirtualAlbumId != null -> {
+                viewModel.clearAlbumScope()
+                viewModel.selectTab(MainNavTab.ALBUMS)
+            }
+            currentTab != MainNavTab.GALLERY -> viewModel.selectTab(MainNavTab.GALLERY)
         }
     }
 
@@ -151,13 +191,17 @@ private fun CistaRootHost(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(48.dp))
+                Image(
+                    painter = painterResource(id = R.drawable.ic_cista_dragonfly),
+                    contentDescription = "Cista.",
+                    modifier = Modifier.size(64.dp)
+                )
                 Text("Cista. está bloqueada", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 Button(
                     onClick = {
                         BiometricLockHelper.authenticate(
                             activity = activity,
-                            onSuccess = { unlocked = true },
+                            onSuccess = { viewModel.markUnlocked() },
                             onError = { viewModel.showMessage(it) }
                         )
                     }
@@ -173,16 +217,16 @@ private fun CistaRootHost(
         OnboardingScreen(
             viewModel = viewModel,
             allowSkip = true,
-            onFinished = { showOnboarding = false }
+            onFinished = { viewModel.closeOnboarding() }
         )
         return
     }
 
     if (viewerMediaId != null) {
         MediaViewerScreen(
-            mediaId = viewerMediaId!!,
+            initialMediaId = viewerMediaId!!,
             viewModel = viewModel,
-            onBack = { viewerMediaId = null }
+            onBack = { viewModel.closeViewer() }
         )
         return
     }
@@ -191,12 +235,12 @@ private fun CistaRootHost(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             NavigationBar {
-                BottomTab.entries.forEach { tab ->
+                bottomTabs.forEach { tabMeta ->
                     NavigationBarItem(
-                        selected = currentTab == tab,
-                        onClick = { currentTab = tab },
-                        icon = { Icon(tab.icon, contentDescription = tab.label) },
-                        label = { Text(tab.label) }
+                        selected = currentTab == tabMeta.tab,
+                        onClick = { viewModel.selectTab(tabMeta.tab) },
+                        icon = { Icon(tabMeta.icon, contentDescription = tabMeta.label) },
+                        label = { Text(tabMeta.label) }
                     )
                 }
             }
@@ -208,33 +252,27 @@ private fun CistaRootHost(
                 .padding(bottom = padding.calculateBottomPadding())
         ) {
             when (currentTab) {
-                BottomTab.GALLERY -> GalleryScreen(
+                MainNavTab.GALLERY -> GalleryScreen(
                     viewModel = viewModel,
                     hasMediaPermission = hasMediaPermission,
                     onRequestMediaPermission = { permissionLauncher.launch(requiredMediaPermissions) },
-                    onOpenOnboarding = {
-                        viewModel.resetOnboardingWithCurrentConfig()
-                        showOnboarding = true
-                    },
-                    onOpenMedia = { mediaId -> viewerMediaId = mediaId }
+                    onOpenOnboarding = { viewModel.openOnboarding() },
+                    onOpenMedia = { mediaId -> viewModel.openViewer(mediaId) }
                 )
 
-                BottomTab.ALBUMS -> AlbumsScreen(
+                MainNavTab.ALBUMS -> AlbumsScreen(
                     viewModel = viewModel,
-                    onNavigateToGallery = { currentTab = BottomTab.GALLERY }
+                    onNavigateToGallery = { viewModel.selectTab(MainNavTab.GALLERY) }
                 )
 
-                BottomTab.BATCHES -> BatchesScreen(
+                MainNavTab.BATCHES -> BatchesScreen(
                     viewModel = viewModel,
-                    onOpenOnboarding = {
-                        viewModel.resetOnboardingWithCurrentConfig()
-                        showOnboarding = true
-                    }
+                    onOpenOnboarding = { viewModel.openOnboarding() }
                 )
 
-                BottomTab.SETTINGS -> SettingsScreen(
+                MainNavTab.SETTINGS -> SettingsScreen(
                     viewModel = viewModel,
-                    onOpenOnboarding = { showOnboarding = true },
+                    onOpenOnboarding = { viewModel.openOnboarding() },
                     onRequestFreeUpSpace = { items ->
                         val pendingIntent = viewModel.createFreeSpaceDeleteIntent(items)
                         if (pendingIntent != null) {

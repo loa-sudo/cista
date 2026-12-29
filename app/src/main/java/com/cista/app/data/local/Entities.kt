@@ -19,6 +19,30 @@ enum class SyncState {
     FAILED
 }
 
+/**
+ * Exclusive Nintendo DSi-style marks: each photo/video holds at most one mark.
+ * Tapping another mark replaces the active one; tapping the same mark clears it to NONE.
+ */
+enum class DsiMark(val label: String, val emoji: String) {
+    NONE("Sin marca", ""),
+    HEART("Corazón", "❤️"),
+    CLOVER("Trébol", "🍀"),
+    STAR("Estrella", "⭐")
+}
+
+enum class DominantColorBucket(val label: String, val swatchHex: Long) {
+    RED("Rojo", 0xFFD94A4A),
+    ORANGE("Naranja", 0xFFE3833A),
+    YELLOW("Amarillo", 0xFFE2BE3A),
+    GREEN("Verde", 0xFF3E9B63),
+    BLUE("Azul", 0xFF3B78C4),
+    PURPLE("Morado", 0xFF8355C4),
+    PINK("Rosa", 0xFFD9649A),
+    WHITE("Claro", 0xFFF2EFE9),
+    BLACK("Oscuro", 0xFF23201E),
+    GRAY("Neutro", 0xFF8C8680)
+}
+
 enum class BatchDirection {
     UPLOAD,
     DOWNLOAD
@@ -46,7 +70,9 @@ enum class BatchStatus {
         Index(value = ["syncState"]),
         Index(value = ["bucketName"]),
         Index(value = ["dateTaken"]),
-        Index(value = ["isTrashed"])
+        Index(value = ["isTrashed"]),
+        Index(value = ["dsiMark"]),
+        Index(value = ["dominantColor"])
     ]
 )
 data class MediaItemEntity(
@@ -75,6 +101,10 @@ data class MediaItemEntity(
     val localThumbPath: String? = null,
     val cachedCloudPath: String? = null,
     val isFavorite: Boolean = false,
+    val dsiMark: DsiMark = DsiMark.NONE,
+    val dominantColor: String? = null,
+    val aiLabelsCsv: String = "",
+    val analyzedAt: Long? = null,
     val isTrashed: Boolean = false,
     val trashedAt: Long? = null,
     val tagsCsv: String = "",
@@ -91,8 +121,21 @@ data class MediaItemEntity(
             syncState == SyncState.DOWNLOADING ||
             (telegramMessageId != null && (telegramFileId != null || isChunked))
 
+    val effectiveMark: DsiMark
+        get() = if (dsiMark != DsiMark.NONE) dsiMark else if (isFavorite) DsiMark.HEART else DsiMark.NONE
+
+    val formatExtension: String
+        get() = fileName.substringAfterLast('.', "")
+            .uppercase()
+            .ifBlank { mimeType.substringAfter('/').uppercase() }
+
     val tagsList: List<String>
         get() = tagsCsv.split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+    val aiLabelsList: List<String>
+        get() = aiLabelsCsv.split(",")
             .map { it.trim() }
             .filter { it.isNotEmpty() }
 }
@@ -149,6 +192,7 @@ data class BatchJobEntity(
     val currentFileName: String? = null,
     val currentFileProgress: Float = 0f,
     val statusMessage: String? = null,
+    val isAutoScheduled: Boolean = false,
     val createdAt: Long,
     val updatedAt: Long
 )

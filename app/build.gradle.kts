@@ -14,8 +14,8 @@ android {
         applicationId = "com.cista.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -89,7 +89,7 @@ dependencies {
     implementation("androidx.room:room-ktx:$roomVersion")
     ksp("androidx.room:room-compiler:$roomVersion")
 
-    // WorkManager for reliable background batches & auto-backup
+    // WorkManager for reliable background batches & scheduled auto-backup
     implementation("androidx.work:work-runtime-ktx:2.9.1")
 
     // Networking & Serialization
@@ -104,6 +104,10 @@ dependencies {
     val media3Version = "1.4.1"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")
+
+    // On-demand visual intelligence: Palette (dominant color) + offline ML Kit image labeling
+    implementation("androidx.palette:palette-ktx:1.0.0")
+    implementation("com.google.mlkit:image-labeling:17.0.9")
 
     // Security & Biometrics
     implementation("androidx.security:security-crypto:1.1.0-alpha06")

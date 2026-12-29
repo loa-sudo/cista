@@ -16,6 +16,7 @@ import com.cista.app.data.local.BatchJobItemEntity
 import com.cista.app.data.local.BatchStatus
 import com.cista.app.data.local.MediaDao
 import com.cista.app.data.local.SyncState
+import com.cista.app.data.local.TelegramConfig
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -30,7 +31,8 @@ class BatchManager(
     suspend fun startPlannedBatch(
         title: String,
         criteria: BatchSelectionCriteria,
-        planned: PlannedBatch
+        planned: PlannedBatch,
+        isAutoScheduled: Boolean = false
     ): String {
         require(planned.selectedItems.isNotEmpty()) { "No hay elementos seleccionados para este lote." }
 
@@ -48,6 +50,7 @@ class BatchManager(
             totalItems = planned.selectedItems.size,
             totalBytes = planned.totalBytes,
             statusMessage = "En cola (${planned.selectedItems.size} elementos)…",
+            isAutoScheduled = isAutoScheduled,
             createdAt = now,
             updatedAt = now
         )
@@ -77,7 +80,7 @@ class BatchManager(
         batchDao.updateJobStatus(
             jobId = jobId,
             status = BatchStatus.PAUSED,
-            message = "Pausado por el usuario. Puedes reanudarlo cuando quieras.",
+            message = "Pausado por el usuario. Retomará exactamente donde quedó al reanudar.",
             updatedAt = System.currentTimeMillis()
         )
         workManager.cancelUniqueWork(uniqueWorkName(jobId))
@@ -88,7 +91,7 @@ class BatchManager(
         batchDao.updateJobStatus(
             jobId = jobId,
             status = BatchStatus.RUNNING,
-            message = "Reanudando lote…",
+            message = "Retomando lote exactamente donde quedó…",
             updatedAt = System.currentTimeMillis()
         )
         enqueueWorker(jobId, job.wifiOnly)
@@ -113,13 +116,20 @@ class BatchManager(
         workManager.cancelUniqueWork(uniqueWorkName(jobId))
     }
 
-    fun setAutoBackupEnabled(enabled: Boolean) {
-        if (enabled) {
+    /**
+     * Configures periodic background schedule checking (every 30 minutes) honoring
+     * Wi-Fi only and Charging only constraints.
+     */
+    fun configureAutoBackup(config: TelegramConfig) {
+        if (config.autoBackupWifiEnabled) {
             val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.UNMETERED)
-                .setRequiresBatteryNotLow(true)
+                .setRequiredNetworkType(
+                    if (config.autoBackupWifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
+                )
+                .setRequiresCharging(config.autoBackupChargingOnly)
+                .setRequiresBatteryNotLow(!config.autoBackupChargingOnly)
                 .build()
-            val req = PeriodicWorkRequestBuilder<AutoBackupWorker>(6, TimeUnit.HOURS)
+            val req = PeriodicWorkRequestBuilder<AutoBackupWorker>(30, TimeUnit.MINUTES)
                 .setConstraints(constraints)
                 .build()
             workManager.enqueueUniquePeriodicWork(
@@ -153,6 +163,6 @@ class BatchManager(
     private fun uniqueWorkName(jobId: String) = "cista_batch_$jobId"
 
     companion object {
-        private const val AUTO_BACKUP_WORK_NAME = "cista_auto_backup_wifi"
+        private const val AUTO_BACKUP_WORK_NAME = "cista_auto_backup_schedule"
     }
 }

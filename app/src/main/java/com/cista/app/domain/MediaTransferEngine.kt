@@ -166,11 +166,28 @@ class MediaTransferEngine(
                     )
                 } ?: throw IllegalStateException("No se pudo leer el archivo local para dividirlo.")
 
+                val existingChunksByPart = chunkDao.getChunksForMedia(item.id)
+                    .filter { it.totalParts == specs.size }
+                    .associateBy { it.partIndex }
+
+                if (item.sha256 != computedSha) {
+                    mediaDao.updateSha256(item.id, computedSha)
+                }
+
                 val uploadedChunks = mutableListOf<TelegramChunkEntity>()
-                var firstMessageId: Long? = null
-                var firstThumbFileId: String? = null
+                var firstMessageId: Long? = existingChunksByPart[1]?.messageId
+                var firstThumbFileId: String? = item.telegramThumbFileId
 
                 for ((idx, spec) in specs.withIndex()) {
+                    val alreadyUploaded = existingChunksByPart[spec.partIndex]
+                    if (alreadyUploaded != null && alreadyUploaded.partSha256.equals(spec.sha256, ignoreCase = true)) {
+                        uploadedChunks.add(alreadyUploaded)
+                        spec.file.delete()
+                        onStatusMessage("Parte ${spec.partIndex}/${spec.totalParts} ya estaba en Telegram (retomando)…")
+                        onProgress((idx + 1).toFloat() / specs.size.toFloat())
+                        continue
+                    }
+
                     onStatusMessage("Subiendo parte ${spec.partIndex}/${spec.totalParts} de ${item.fileName}…")
                     val caption = if (spec.partIndex == 1) {
                         TelegramCaptionFormatter.formatPrimaryCaption(
@@ -205,17 +222,18 @@ class MediaTransferEngine(
                         firstMessageId = msg.messageId
                         firstThumbFileId = doc.thumbnail?.fileId
                     }
-                    uploadedChunks.add(
-                        TelegramChunkEntity(
-                            mediaId = item.id,
-                            partIndex = spec.partIndex,
-                            totalParts = spec.totalParts,
-                            fileId = doc.fileId,
-                            messageId = msg.messageId,
-                            sizeBytes = spec.sizeBytes,
-                            partSha256 = spec.sha256
-                        )
+                    val chunkEntity = TelegramChunkEntity(
+                        mediaId = item.id,
+                        partIndex = spec.partIndex,
+                        totalParts = spec.totalParts,
+                        fileId = doc.fileId,
+                        messageId = msg.messageId,
+                        sizeBytes = spec.sizeBytes,
+                        partSha256 = spec.sha256
                     )
+                    // Persist each uploaded part immediately so interruptions resume right on the next part
+                    chunkDao.upsert(chunkEntity)
+                    uploadedChunks.add(chunkEntity)
                     spec.file.delete()
                     onProgress((idx + 1).toFloat() / specs.size.toFloat())
                     if (idx < specs.lastIndex) {
@@ -223,16 +241,13 @@ class MediaTransferEngine(
                     }
                 }
 
-                chunkDao.deleteForMedia(item.id)
-                chunkDao.upsertAll(uploadedChunks)
-
                 item.copy(
                     sha256 = computedSha,
                     width = richMeta.width.takeIf { it > 0 } ?: item.width,
                     height = richMeta.height.takeIf { it > 0 } ?: item.height,
                     durationMs = richMeta.durationMs.takeIf { it > 0L } ?: item.durationMs,
                     syncState = SyncState.BACKED_UP,
-                    telegramMessageId = firstMessageId,
+                    telegramMessageId = firstMessageId ?: uploadedChunks.firstOrNull()?.messageId,
                     telegramFileId = uploadedChunks.firstOrNull()?.fileId,
                     telegramThumbFileId = firstThumbFileId,
                     telegramTopicId = cfg.selectedTopicId,

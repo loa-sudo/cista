@@ -20,6 +20,9 @@ class AppContainer(context: Context) {
     val metadataExtractor: MediaMetadataExtractor by lazy { MediaMetadataExtractor(appContext) }
     val thumbnailGenerator: ThumbnailGenerator by lazy { ThumbnailGenerator(appContext) }
     val scanner: MediaStoreScanner by lazy { MediaStoreScanner(appContext, database.mediaDao()) }
+    val visualAnalyzer: com.cista.app.data.media.OnDemandVisualAnalyzer by lazy {
+        com.cista.app.data.media.OnDemandVisualAnalyzer(appContext, database.mediaDao())
+    }
 
     val transferEngine: MediaTransferEngine by lazy {
         MediaTransferEngine(

@@ -14,17 +14,27 @@
 ## 📲 Cómo descargar e instalar Cista. en tu teléfono Android
 
 > **Requisito:** Teléfono Android 8.0 o superior y una cuenta de Telegram.  
-> Como este repositorio es privado, asegúrate de tener sesión iniciada en GitHub (`loa-sudo`) en el navegador de tu teléfono.
+> Como este repositorio es privado, asegúrate de tener sesión iniciada en GitHub (`loa-sudo`) en el navegador de tu teléfono.  
+> **¿Ya tenías la v1.0.0 instalada?** Solo descarga e instala `cista-v1.1.0.apk` encima: tus datos, bot, canal y respaldos se conservan automáticamente.
 
 1. Toca el enlace directo de descarga desde tu teléfono:
-   - 👉 **[Descargar `cista-v1.0.0.apk` (descarga directa)](https://github.com/loa-sudo/cista/raw/apk-downloads/cista-v1.0.0.apk)**
-   - *(Alternativa si tu navegador abre vista previa: abre [`cista-v1.0.0.apk` en GitHub](https://github.com/loa-sudo/cista/blob/apk-downloads/cista-v1.0.0.apk) y pulsa **Download raw file** / ícono de descarga).*
-2. Cuando termine la descarga (23 MB), toca la notificación o abre el archivo desde tu app de **Descargas / Archivos**.
+   - 👉 **[Descargar `cista-v1.1.0.apk` (última versión)](https://github.com/loa-sudo/cista/raw/apk-downloads/cista-v1.1.0.apk)**
+   - *(Alternativa si tu navegador abre vista previa: abre [`cista-v1.1.0.apk` en GitHub](https://github.com/loa-sudo/cista/blob/apk-downloads/cista-v1.1.0.apk) y pulsa **Download raw file** / ícono de descarga).*
+2. Cuando termine la descarga, toca la notificación o abre el archivo desde tu app de **Descargas / Archivos**.
 3. Si Android muestra un aviso de seguridad (*"Por tu seguridad, tu teléfono no puede instalar apps desconocidas de esta fuente"*):
    - Toca **Configuración / Ajustes**.
    - Activa **Permitir desde esta fuente** para tu navegador o gestor de archivos.
    - Vuelve atrás y toca **Instalar**.
-4. Abre **Cista.** (verás el ícono de la libélula) y concede el permiso de acceso a **Fotos y videos** cuando lo solicite.
+4. Abre **Cista.** (ícono de la libélula) y concede el permiso de acceso a **Fotos y videos** cuando lo solicite.
+
+---
+
+## ✨ Novedades de la versión v1.1.0
+- **Búsqueda y filtros avanzados:** filtra por fecha, tamaño, formato (`JPG`, `PNG`, `HEIC`, `MP4`...), cámara, carpeta, marcadores Nintendo DSi, **color dominante** y **reconocimiento visual 100% offline** (ML Kit bajo demanda: busca *"playa"*, *"perro"*, *"comida"*, *"documento"*, etc. sin gastar batería hasta que tú pulses *Analizar galería*).
+- **Navegación fluida sin cierres:** el gesto atrás y el visor conservan tu posición exacta en la galería (también al minimizar y volver), con **zoom por pellizco** en la cuadrícula (2 a 5 columnas), **barra de desplazamiento rápido (fast-scroll)** con burbuja de fecha, **deslizar izquierda/derecha** en el visor, **deslizar abajo para cerrar**, selección por bloque de fecha y botón nativo **Compartir**.
+- **Marcadores estilo Nintendo DSi:** marca cada foto o video con **❤️ Corazón**, **🍀 Trébol** o **⭐ Estrella** (excluyentes, sincronizados con Telegram).
+- **5 Temas predeterminados + Claro / Oscuro / Automático:** **Terracota**, **Bosque Libélula**, **Noche OLED** (negro puro `#000000`), **Océano Pizarra** y **Material You**.
+- **Respaldo por carpetas, horario y reanudación exacta:** respalda cualquier carpeta (ej. solo *WhatsApp Images*) con 1 toque desde **Álbumes**; programa respaldos automáticos por **carpetas exactas y franja horaria** (ej. `23:00–06:00`, terminando el archivo actual antes de pausar) con reanudación exacta archivo por archivo y **parte por parte** en videos >20 MB, más **resumen visual de almacenamiento** en Ajustes.
 
 ---
 

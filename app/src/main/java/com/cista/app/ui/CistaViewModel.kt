@@ -8,15 +8,20 @@ import com.cista.app.core.AppContainer
 import com.cista.app.core.HumanError
 import com.cista.app.core.HumanErrorMapper
 import com.cista.app.data.local.AlbumMediaCrossRef
+import com.cista.app.data.local.AppearanceMode
 import com.cista.app.data.local.BatchDirection
 import com.cista.app.data.local.BatchJobEntity
 import com.cista.app.data.local.BatchSortOrder
+import com.cista.app.data.local.CistaThemePreset
 import com.cista.app.data.local.DeviceAlbumSummary
+import com.cista.app.data.local.DominantColorBucket
+import com.cista.app.data.local.DsiMark
 import com.cista.app.data.local.MediaItemEntity
 import com.cista.app.data.local.MediaType
 import com.cista.app.data.local.SyncState
 import com.cista.app.data.local.TelegramConfig
 import com.cista.app.data.local.VirtualAlbumEntity
+import com.cista.app.data.media.VisualAnalysisProgress
 import com.cista.app.data.telegram.ConnectionCheckResult
 import com.cista.app.data.telegram.DetectedChat
 import com.cista.app.data.telegram.RestoreSummary
@@ -24,25 +29,48 @@ import com.cista.app.domain.TrashDeletionScope
 import com.cista.app.domain.batch.BatchPlanner
 import com.cista.app.domain.batch.BatchSelectionCriteria
 import com.cista.app.domain.batch.PlannedBatch
+import com.cista.app.domain.search.AdvancedSearchFilters
+import com.cista.app.domain.search.DateFilterPreset
+import com.cista.app.domain.search.SizeFilterPreset
+import com.cista.app.domain.search.VisualSearchEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
 
-enum class GalleryFilter(val label: String) {
+enum class MainNavTab {
+    GALLERY,
+    ALBUMS,
+    BATCHES,
+    SETTINGS
+}
+
+enum class QuickGalleryChip(val label: String) {
     ALL("Todos"),
     PHOTOS("Fotos"),
     VIDEOS("Videos"),
     LOCAL_ONLY("Solo teléfono"),
     IN_CLOUD("Respaldados"),
     CLOUD_ONLY("Solo nube"),
-    FAVORITES("Favoritos")
+    HEART("❤️ Corazón"),
+    CLOVER("🍀 Trébol"),
+    STAR("⭐ Estrella")
 }
+
+data class StorageStats(
+    val phoneBytes: Long = 0L,
+    val phoneCount: Int = 0,
+    val telegramBytes: Long = 0L,
+    val telegramCount: Int = 0,
+    val freeableBytes: Long = 0L,
+    val freeableCount: Int = 0
+)
 
 data class OnboardingUiState(
     val step: Int = 1,
@@ -94,12 +122,33 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     val freeableMedia: StateFlow<List<MediaItemEntity>> = mediaDao.observeFreeableLocalMedia()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val visualAnalysisProgress: StateFlow<VisualAnalysisProgress> = container.visualAnalyzer.progress
 
-    private val _selectedFilter = MutableStateFlow(GalleryFilter.ALL)
-    val selectedFilter: StateFlow<GalleryFilter> = _selectedFilter.asStateFlow()
+    // --- Navigation & Scroll state preserved across minimize / rotation / viewer exit ---
+    private val _currentTab = MutableStateFlow(MainNavTab.GALLERY)
+    val currentTab: StateFlow<MainNavTab> = _currentTab.asStateFlow()
 
-    private val _searchQuery = MutableStateFlow("")
-    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+    private val _showOnboarding = MutableStateFlow(!container.configStore.config.value.isConfigured)
+    val showOnboarding: StateFlow<Boolean> = _showOnboarding.asStateFlow()
+
+    private val _viewerMediaId = MutableStateFlow<String?>(null)
+    val viewerMediaId: StateFlow<String?> = _viewerMediaId.asStateFlow()
+
+    private val _isUnlocked = MutableStateFlow(!container.configStore.config.value.biometricLockEnabled)
+    val isUnlocked: StateFlow<Boolean> = _isUnlocked.asStateFlow()
+
+    var savedGalleryScrollIndex: Int = 0
+    var savedGalleryScrollOffset: Int = 0
+
+    // --- Search, Filters & Selection ---
+    private val _quickChip = MutableStateFlow(QuickGalleryChip.ALL)
+    val quickChip: StateFlow<QuickGalleryChip> = _quickChip.asStateFlow()
+
+    private val _advancedFilters = MutableStateFlow(AdvancedSearchFilters())
+    val advancedFilters: StateFlow<AdvancedSearchFilters> = _advancedFilters.asStateFlow()
+
+    private val _showSearchBar = MutableStateFlow(false)
+    val showSearchBar: StateFlow<Boolean> = _showSearchBar.asStateFlow()
 
     private val _activeBucketFilter = MutableStateFlow<String?>(null)
     val activeBucketFilter: StateFlow<String?> = _activeBucketFilter.asStateFlow()
@@ -122,18 +171,44 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
     private val _viewerTransfer = MutableStateFlow(ViewerTransferState())
     val viewerTransfer: StateFlow<ViewerTransferState> = _viewerTransfer.asStateFlow()
 
+    val availableFormats: StateFlow<List<String>> = allMedia
+        .map { list ->
+            list.map { VisualSearchEngine.normalizeFormat(it.formatExtension) }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .sorted()
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val analyzedCount: StateFlow<Int> = allMedia
+        .map { list -> list.count { it.analyzedAt != null } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val storageStats: StateFlow<StorageStats> = combine(allMedia, freeableMedia) { all, freeable ->
+        val onPhone = all.filter { it.hasLocalCopy }
+        val inCloud = all.filter { it.isInCloud }
+        StorageStats(
+            phoneBytes = onPhone.sumOf { it.sizeBytes },
+            phoneCount = onPhone.size,
+            telegramBytes = inCloud.sumOf { it.sizeBytes },
+            telegramCount = inCloud.size,
+            freeableBytes = freeable.sumOf { it.sizeBytes },
+            freeableCount = freeable.size
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StorageStats())
+
     val filteredMedia: StateFlow<List<MediaItemEntity>> = combine(
         allMedia,
-        selectedFilter,
-        searchQuery,
+        quickChip,
+        advancedFilters,
         activeBucketFilter,
         activeVirtualAlbumId,
         albumLinks
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val items = values[0] as List<MediaItemEntity>
-        val filter = values[1] as GalleryFilter
-        val query = (values[2] as String).trim().lowercase()
+        val chip = values[1] as QuickGalleryChip
+        val adv = values[2] as AdvancedSearchFilters
         val bucket = values[3] as String?
         val vAlbumId = values[4] as String?
         @Suppress("UNCHECKED_CAST")
@@ -143,30 +218,64 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
             links.filter { it.albumId == id }.map { it.mediaId }.toSet()
         }
 
-        items.filter { item ->
-            if (bucket != null && item.bucketName != bucket) return@filter false
-            if (allowedByVirtualAlbum != null && item.id !in allowedByVirtualAlbum) return@filter false
-
-            val matchesFilter = when (filter) {
-                GalleryFilter.ALL -> true
-                GalleryFilter.PHOTOS -> item.mediaType == MediaType.PHOTO
-                GalleryFilter.VIDEOS -> item.mediaType == MediaType.VIDEO
-                GalleryFilter.LOCAL_ONLY -> item.syncState == SyncState.LOCAL_ONLY || item.syncState == SyncState.FAILED
-                GalleryFilter.IN_CLOUD -> item.isInCloud
-                GalleryFilter.CLOUD_ONLY -> item.syncState == SyncState.CLOUD_ONLY
-                GalleryFilter.FAVORITES -> item.isFavorite
+        val combined = adv.copy(
+            bucketName = bucket ?: adv.bucketName,
+            mediaType = when (chip) {
+                QuickGalleryChip.PHOTOS -> MediaType.PHOTO
+                QuickGalleryChip.VIDEOS -> MediaType.VIDEO
+                else -> adv.mediaType
+            },
+            onlyLocal = chip == QuickGalleryChip.LOCAL_ONLY || adv.onlyLocal,
+            onlyInCloud = chip == QuickGalleryChip.IN_CLOUD || adv.onlyInCloud,
+            onlyCloudOnly = chip == QuickGalleryChip.CLOUD_ONLY || adv.onlyCloudOnly,
+            dsiMark = when (chip) {
+                QuickGalleryChip.HEART -> DsiMark.HEART
+                QuickGalleryChip.CLOVER -> DsiMark.CLOVER
+                QuickGalleryChip.STAR -> DsiMark.STAR
+                else -> adv.dsiMark
             }
-            if (!matchesFilter) return@filter false
+        )
 
-            if (query.isEmpty()) true
-            else {
-                item.fileName.lowercase().contains(query) ||
-                    item.bucketName.lowercase().contains(query) ||
-                    item.tagsCsv.lowercase().contains(query) ||
-                    (item.metadataJson?.lowercase()?.contains(query) == true)
-            }
-        }
+        VisualSearchEngine.filter(
+            items = items,
+            filters = combined,
+            allowedVirtualAlbumMediaIds = allowedByVirtualAlbum
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // --- Navigation helpers ---
+
+    fun selectTab(tab: MainNavTab) {
+        _currentTab.value = tab
+    }
+
+    fun openViewer(mediaId: String) {
+        _viewerMediaId.value = mediaId
+    }
+
+    fun closeViewer() {
+        _viewerMediaId.value = null
+    }
+
+    fun openOnboarding() {
+        resetOnboardingWithCurrentConfig()
+        _showOnboarding.value = true
+    }
+
+    fun closeOnboarding() {
+        _showOnboarding.value = false
+    }
+
+    fun markUnlocked() {
+        _isUnlocked.value = true
+    }
+
+    fun setShowSearchBar(visible: Boolean) {
+        _showSearchBar.value = visible
+        if (!visible) {
+            updateFilters { it.copy(query = "") }
+        }
+    }
 
     fun refreshDeviceGallery() {
         viewModelScope.launch {
@@ -177,22 +286,67 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun setFilter(filter: GalleryFilter) {
-        _selectedFilter.value = filter
+    // --- Filter & Search ---
+
+    fun setQuickChip(chip: QuickGalleryChip) {
+        _quickChip.value = chip
     }
 
     fun setSearchQuery(query: String) {
-        _searchQuery.value = query
+        _advancedFilters.value = _advancedFilters.value.copy(query = query)
+    }
+
+    fun updateFilters(transform: (AdvancedSearchFilters) -> AdvancedSearchFilters) {
+        _advancedFilters.value = transform(_advancedFilters.value)
+    }
+
+    fun clearAllFilters() {
+        _quickChip.value = QuickGalleryChip.ALL
+        _advancedFilters.value = AdvancedSearchFilters(query = _advancedFilters.value.query)
+    }
+
+    fun toggleFormatFilter(format: String) {
+        val norm = VisualSearchEngine.normalizeFormat(format)
+        updateFilters { f ->
+            val next = if (norm in f.formats) f.formats - norm else f.formats + norm
+            f.copy(formats = next)
+        }
+    }
+
+    fun setColorFilter(bucket: DominantColorBucket?) {
+        updateFilters { it.copy(colorBucket = bucket) }
+    }
+
+    fun setDatePreset(preset: DateFilterPreset) {
+        updateFilters { it.copy(datePreset = preset) }
+    }
+
+    fun setSizePreset(preset: SizeFilterPreset) {
+        updateFilters { it.copy(sizePreset = preset) }
+    }
+
+    fun startOnDemandVisualAnalysis() {
+        container.visualAnalyzer.startOnDemandAnalysis()
+        showMessage("Analizando colores y reconocimiento visual offline…")
+    }
+
+    fun stopOnDemandVisualAnalysis() {
+        container.visualAnalyzer.stopAnalysis()
+        showMessage("Análisis visual pausado.")
     }
 
     fun openDeviceAlbum(bucketName: String?) {
         _activeVirtualAlbumId.value = null
         _activeBucketFilter.value = bucketName
+        savedGalleryScrollIndex = 0
+        savedGalleryScrollOffset = 0
     }
 
     fun openVirtualAlbum(albumId: String?) {
         _activeBucketFilter.value = null
         _activeVirtualAlbumId.value = albumId
+        savedGalleryScrollIndex = 0
+        savedGalleryScrollOffset = 0
     }
 
     fun clearAlbumScope() {
@@ -200,10 +354,19 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
         _activeVirtualAlbumId.value = null
     }
 
+    // --- Selection ---
+
     fun toggleSelection(mediaId: String) {
         _selectedIds.value = _selectedIds.value.let { current ->
             if (mediaId in current) current - mediaId else current + mediaId
         }
+    }
+
+    fun toggleSelectGroup(ids: List<String>) {
+        if (ids.isEmpty()) return
+        val current = _selectedIds.value
+        val allSelected = ids.all { it in current }
+        _selectedIds.value = if (allSelected) current - ids.toSet() else current + ids
     }
 
     fun clearSelection() {
@@ -214,19 +377,23 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
         _selectedIds.value = filteredMedia.value.map { it.id }.toSet()
     }
 
-    fun toggleFavorite(item: MediaItemEntity) {
+    // --- Exclusive Nintendo DSi Marks (❤️ / 🍀 / ⭐) ---
+
+    fun toggleDsiMark(item: MediaItemEntity, targetMark: DsiMark) {
+        val next = if (item.effectiveMark == targetMark) DsiMark.NONE else targetMark
         viewModelScope.launch {
-            mediaDao.setFavorite(item.id, !item.isFavorite)
+            mediaDao.setDsiMark(item.id, next, next == DsiMark.HEART)
         }
     }
 
-    fun favoriteSelected() {
+    fun applyDsiMarkToSelected(mark: DsiMark) {
         val ids = _selectedIds.value.toList()
         if (ids.isEmpty()) return
         viewModelScope.launch {
-            ids.forEach { mediaDao.setFavorite(it, true) }
+            mediaDao.setDsiMarkForIds(ids, mark, mark == DsiMark.HEART)
             clearSelection()
-            showMessage("${ids.size} elementos añadidos a Favoritos.")
+            val label = if (mark == DsiMark.NONE) "Marca quitada" else "${mark.emoji} ${mark.label} aplicado"
+            showMessage("$label a ${ids.size} elemento(s).")
         }
     }
 
@@ -317,10 +484,22 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
             return
         }
         viewModelScope.launch {
-            container.batchManager.startPlannedBatch(title, criteria, planned)
+            container.batchManager.startPlannedBatch(title, criteria, planned, isAutoScheduled = false)
             clearSelection()
             showMessage("Lote iniciado con ${planned.selectedItems.size} elementos.")
         }
+    }
+
+    fun backupFolderNow(bucketName: String) {
+        val criteria = BatchSelectionCriteria(
+            direction = BatchDirection.UPLOAD,
+            bucketNames = setOf(bucketName),
+            maxFilesInBatch = 100,
+            maxTotalBatchBytes = 1024L * 1024L * 1024L,
+            sortOrder = BatchSortOrder.NEWEST_FIRST,
+            wifiOnly = config.value.autoBackupWifiOnly
+        )
+        launchCustomBatch("Carpeta: $bucketName", criteria)
     }
 
     fun enqueueSelectedUploadBatch() {
@@ -438,7 +617,39 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    // --- Settings & Index Sync ---
+    // --- Settings, Themes, Grid, Auto-Backup Schedule & Index Sync ---
+
+    fun setThemePreset(preset: CistaThemePreset) {
+        container.configStore.update { it.copy(themePreset = preset) }
+    }
+
+    fun setAppearanceMode(mode: AppearanceMode) {
+        container.configStore.update { it.copy(appearanceMode = mode) }
+    }
+
+    fun setGridColumns(columns: Int) {
+        val clamped = columns.coerceIn(2, 5)
+        if (config.value.gridColumns != clamped) {
+            container.configStore.update { it.copy(gridColumns = clamped) }
+        }
+    }
+
+    fun updateAutoBackupSettings(transform: (TelegramConfig) -> TelegramConfig) {
+        container.configStore.update(transform)
+        container.batchManager.configureAutoBackup(container.configStore.config.value)
+    }
+
+    fun toggleAutoBackupFolder(folder: String) {
+        updateAutoBackupSettings { cfg ->
+            val current = cfg.autoBackupFolders
+            val next = if (folder in current) current - folder else current + folder
+            cfg.copy(autoBackupFoldersCsv = next.joinToString(","))
+        }
+    }
+
+    fun clearAutoBackupFolders() {
+        updateAutoBackupSettings { it.copy(autoBackupFoldersCsv = "") }
+    }
 
     fun syncIndexNow() {
         viewModelScope.launch {
@@ -465,15 +676,6 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
         container.configStore.update { it.copy(includeGpsInCaption = enabled) }
     }
 
-    fun setAutoBackupWifi(enabled: Boolean) {
-        container.configStore.update { it.copy(autoBackupWifiEnabled = enabled) }
-        container.batchManager.setAutoBackupEnabled(enabled)
-        showMessage(
-            if (enabled) "Respaldo automático en segundo plano (Wi-Fi) activado."
-            else "Respaldo automático desactivado. Control 100% manual por lotes."
-        )
-    }
-
     fun setBiometricLock(enabled: Boolean) {
         container.configStore.update { it.copy(biometricLockEnabled = enabled) }
     }
@@ -486,12 +688,6 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun previewCacheSizeBytes(): Long = container.transferEngine.previewCacheSizeBytes()
-
-    fun selectTopic(topicId: Int?, topicName: String?) {
-        container.configStore.update {
-            it.copy(selectedTopicId = topicId, selectedTopicName = topicName)
-        }
-    }
 
     // --- Onboarding Wizard ---
 

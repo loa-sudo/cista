@@ -31,19 +31,30 @@ class BatchTransferWorker(
         val indexSyncManager = container.indexSyncManager
 
         val job = batchDao.getJob(jobId) ?: return Result.failure()
-        if (job.status == BatchStatus.CANCELLED || job.status == BatchStatus.PAUSED) {
+        if (job.status == BatchStatus.CANCELLED) {
             return Result.success()
         }
 
         val items = batchDao.getItemsForJob(jobId)
         val directionLabel = if (job.direction == BatchDirection.UPLOAD) "Subiendo lote" else "Descargando lote"
 
-        setForegroundSafely(createForegroundInfo(directionLabel, "Preparando ${job.totalItems} elementos…", 0, job.totalItems))
+        setForegroundSafely(
+            createForegroundInfo(
+                directionLabel,
+                "Retomando ${job.completedItems}/${job.totalItems}…",
+                job.completedItems,
+                job.totalItems
+            )
+        )
 
         batchDao.updateJobStatus(
             jobId = jobId,
             status = BatchStatus.RUNNING,
-            message = "Iniciando transferencia…",
+            message = if (job.completedItems > 0) {
+                "Retomando donde quedó (${job.completedItems}/${job.totalItems})…"
+            } else {
+                "Iniciando transferencia…"
+            },
             updatedAt = System.currentTimeMillis()
         )
 
@@ -60,11 +71,37 @@ class BatchTransferWorker(
                 return Result.success()
             }
 
+            // For scheduled auto-backups: check schedule BETWEEN files so any active file finishes cleanly
+            // before pausing the remaining queue until the next active time window.
+            if (liveJob.isAutoScheduled) {
+                val cfg = container.configStore.config.value
+                if (!cfg.autoBackupWifiEnabled) {
+                    batchDao.updateJobStatus(
+                        jobId = jobId,
+                        status = BatchStatus.PAUSED,
+                        message = "Respaldo automático desactivado. Puedes reanudarlo cuando quieras.",
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    return Result.success()
+                }
+                if (!BackupScheduleWindow.isNowWithinConfigSchedule(cfg)) {
+                    val startStr = BackupScheduleWindow.formatMinutes(cfg.autoBackupStartMinutes)
+                    val endStr = BackupScheduleWindow.formatMinutes(cfg.autoBackupEndMinutes)
+                    batchDao.updateJobStatus(
+                        jobId = jobId,
+                        status = BatchStatus.PAUSED,
+                        message = "Horario finalizado ($startStr–$endStr). Retomará automáticamente en la próxima franja.",
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    return Result.success()
+                }
+            }
+
             if (liveJob.wifiOnly && !isOnWifi(applicationContext)) {
                 batchDao.updateJobStatus(
                     jobId = jobId,
                     status = BatchStatus.PAUSED,
-                    message = "Pausado: esperando conexión Wi-Fi.",
+                    message = "Pausado: esperando conexión Wi-Fi para retomar exactamente donde quedó.",
                     updatedAt = System.currentTimeMillis()
                 )
                 return Result.retry()
