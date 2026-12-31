@@ -5,6 +5,8 @@ import com.cista.app.data.local.CistaDatabase
 import com.cista.app.data.local.SecureConfigStore
 import com.cista.app.data.media.MediaMetadataExtractor
 import com.cista.app.data.media.MediaStoreScanner
+import com.cista.app.data.media.OnDemandVisualAnalyzer
+import com.cista.app.data.media.PreviewStorageManager
 import com.cista.app.data.media.ThumbnailGenerator
 import com.cista.app.data.telegram.IndexSyncManager
 import com.cista.app.data.telegram.TelegramBotApiClient
@@ -17,11 +19,12 @@ class AppContainer(context: Context) {
     val database: CistaDatabase by lazy { CistaDatabase.build(appContext) }
     val configStore: SecureConfigStore by lazy { SecureConfigStore(appContext) }
     val telegramApi: TelegramBotApiClient by lazy { TelegramBotApiClient() }
+    val previewStorage: PreviewStorageManager by lazy { PreviewStorageManager(appContext) }
     val metadataExtractor: MediaMetadataExtractor by lazy { MediaMetadataExtractor(appContext) }
-    val thumbnailGenerator: ThumbnailGenerator by lazy { ThumbnailGenerator(appContext) }
+    val thumbnailGenerator: ThumbnailGenerator by lazy { ThumbnailGenerator(appContext, previewStorage) }
     val scanner: MediaStoreScanner by lazy { MediaStoreScanner(appContext, database.mediaDao()) }
-    val visualAnalyzer: com.cista.app.data.media.OnDemandVisualAnalyzer by lazy {
-        com.cista.app.data.media.OnDemandVisualAnalyzer(appContext, database.mediaDao())
+    val visualAnalyzer: OnDemandVisualAnalyzer by lazy {
+        OnDemandVisualAnalyzer(appContext, database.mediaDao())
     }
 
     val transferEngine: MediaTransferEngine by lazy {
@@ -33,6 +36,7 @@ class AppContainer(context: Context) {
             chunkDao = database.chunkDao(),
             metadataExtractor = metadataExtractor,
             thumbnailGenerator = thumbnailGenerator,
+            previewStorage = previewStorage,
             scanner = scanner
         )
     }
@@ -52,6 +56,7 @@ class AppContainer(context: Context) {
         BatchManager(
             context = appContext,
             batchDao = database.batchDao(),
+            batchSessionDao = database.batchSessionDao(),
             mediaDao = database.mediaDao()
         )
     }

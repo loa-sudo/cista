@@ -3,58 +3,63 @@
     android:width="64dp"
     android:height="64dp"
     android:viewportWidth="64"
-    android:viewportHeight="64">
+    android:viewportHeight="64"
+    android:tint="?attr/colorPrimary">
 
     <!-- Upper wings -->
     <path
-        android:fillColor="#E48464"
+        android:fillColor="#FFFFFF"
         android:fillAlpha="0.28"
         android:pathData="M30,24 C24,17 11,11 5,14 C2,16 5,23 15,25 C22,26 28,26 30,25 Z" />
     <path
-        android:fillColor="#E48464"
+        android:fillColor="#FFFFFF"
         android:fillAlpha="0.28"
         android:pathData="M34,24 C40,17 53,11 59,14 C62,16 59,23 49,25 C42,26 36,26 34,25 Z" />
 
     <!-- Upper wing outlines -->
     <path
         android:pathData="M30,24 C24,17 11,11 5,14 C2,16 5,23 15,25 C22,26 28,26 30,25 Z"
-        android:strokeWidth="1.5"
-        android:strokeColor="#C45B3B" />
+        android:strokeWidth="1.7"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineJoin="round" />
     <path
         android:pathData="M34,24 C40,17 53,11 59,14 C62,16 59,23 49,25 C42,26 36,26 34,25 Z"
-        android:strokeWidth="1.5"
-        android:strokeColor="#C45B3B" />
+        android:strokeWidth="1.7"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineJoin="round" />
 
     <!-- Lower wings -->
     <path
-        android:fillColor="#E48464"
+        android:fillColor="#FFFFFF"
         android:fillAlpha="0.18"
         android:pathData="M30,28 C23,28 11,30 9,34 C8,37 14,40 22,37 C27,35 30,31 30,29 Z" />
     <path
-        android:fillColor="#E48464"
+        android:fillColor="#FFFFFF"
         android:fillAlpha="0.18"
         android:pathData="M34,28 C41,28 53,30 55,34 C56,37 50,40 42,37 C37,35 34,31 34,29 Z" />
     <path
         android:pathData="M30,28 C23,28 11,30 9,34 C8,37 14,40 22,37 C27,35 30,31 30,29 Z"
-        android:strokeWidth="1.4"
-        android:strokeColor="#C45B3B" />
+        android:strokeWidth="1.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineJoin="round" />
     <path
         android:pathData="M34,28 C41,28 53,30 55,34 C56,37 50,40 42,37 C37,35 34,31 34,29 Z"
-        android:strokeWidth="1.4"
-        android:strokeColor="#C45B3B" />
+        android:strokeWidth="1.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineJoin="round" />
 
     <!-- Head -->
     <path
-        android:fillColor="#C45B3B"
+        android:fillColor="#FFFFFF"
         android:pathData="M32,11 A3.5,3.5 0 1,0 32,18 A3.5,3.5 0 1,0 32,11 Z" />
 
     <!-- Thorax -->
     <path
-        android:fillColor="#C45B3B"
+        android:fillColor="#FFFFFF"
         android:pathData="M32,19 C35.2,19 36.2,23 35.5,27.5 C34.8,31 33.6,32.5 32,32.5 C30.4,32.5 29.2,31 28.5,27.5 C27.8,23 28.8,19 32,19 Z" />
 
     <!-- Abdomen / tail -->
     <path
-        android:fillColor="#C45B3B"
+        android:fillColor="#FFFFFF"
         android:pathData="M30.4,33.5 L33.6,33.5 L33.0,55.5 C32.9,56.8 31.1,56.8 31.0,55.5 Z" />
 </vector>

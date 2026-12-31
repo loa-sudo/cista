@@ -1,0 +1,33 @@
+# Cista. Baseline Profile (HRF — compiled by AGP 8.6.1 compileReleaseArtProfile)
+
+# Cold startup: Application, DI container, Activity, Theme, Config, Room DB
+HSPLcom/cista/app/MainActivity**->**(**)**
+Lcom/cista/app/MainActivity**
+HSPLcom/cista/app/core/**->**(**)**
+Lcom/cista/app/core/**
+HSPLcom/cista/app/data/local/**->**(**)**
+Lcom/cista/app/data/local/**
+HSPLcom/cista/app/ui/theme/**->**(**)**
+Lcom/cista/app/ui/theme/**
+HSPLcom/cista/app/ui/CistaViewModel**->**(**)**
+Lcom/cista/app/ui/CistaViewModel**
+
+# Hot UI & scroll paths: Gallery grid, shared cards, Albums, Viewer, Visual Search
+HSPLcom/cista/app/ui/components/**->**(**)**
+Lcom/cista/app/ui/components/**
+HSPLcom/cista/app/ui/gallery/**->**(**)**
+Lcom/cista/app/ui/gallery/**
+HSPLcom/cista/app/ui/albums/**->**(**)**
+Lcom/cista/app/ui/albums/**
+HSPLcom/cista/app/ui/viewer/**->**(**)**
+Lcom/cista/app/ui/viewer/**
+HSPLcom/cista/app/domain/search/**->**(**)**
+Lcom/cista/app/domain/search/**
+
+# Framework hot paths: Compose runtime, Room query/cursor execution, Coil image pipeline
+HSPLandroidx/compose/runtime/**->**(**)**
+Landroidx/compose/runtime/**
+HSPLandroidx/room/**->**(**)**
+Landroidx/room/**
+HSPLcoil/**->**(**)**
+Lcoil/**

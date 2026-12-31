@@ -206,7 +206,9 @@ object VisualSearchEngine {
         val queryTokens = filters.query.trim().lowercase(Locale.ROOT)
             .split(Regex("\\s+"))
             .filter { it.isNotEmpty() }
-        val camQuery = filters.cameraQuery.trim().lowercase(Locale.ROOT)
+        val camTokens = filters.cameraQuery.trim().lowercase(Locale.ROOT)
+            .split(Regex("\\s+"))
+            .filter { it.isNotEmpty() }
         val normalizedFormats = filters.formats.map { normalizeFormat(it) }.toSet()
 
         val (fromDate, toDate) = resolveDateRange(filters, nowMillis, zoneId)
@@ -244,9 +246,9 @@ object VisualSearchEngine {
                 if (item.dominantColor != filters.colorBucket.name) return@filter false
             }
 
-            if (camQuery.isNotEmpty()) {
+            if (camTokens.isNotEmpty()) {
                 val metaText = item.metadataJson?.lowercase(Locale.ROOT).orEmpty()
-                if (!metaText.contains(camQuery)) return@filter false
+                if (!camTokens.all { token -> metaText.contains(token) }) return@filter false
             }
 
             if (queryTokens.isNotEmpty()) {

@@ -1,10 +1,18 @@
 package com.cista.app.ui.viewer
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
@@ -28,15 +36,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Eco
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -48,20 +57,24 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,21 +89,29 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.cista.app.core.Formatters
 import com.cista.app.data.local.DominantColorBucket
 import com.cista.app.data.local.DsiMark
 import com.cista.app.data.local.MediaItemEntity
 import com.cista.app.data.local.MediaType
+import com.cista.app.data.local.SyncState
+import com.cista.app.data.media.CloudThumbModel
 import com.cista.app.data.media.RichMediaMetadata
 import com.cista.app.ui.CistaViewModel
+import com.cista.app.ui.ViewerTransferState
+import com.cista.app.ui.components.CistaIcons
 import com.cista.app.ui.components.syncStateSpanishLabel
-import com.cista.app.ui.theme.DsiCloverColor
-import com.cista.app.ui.theme.DsiHeartColor
-import com.cista.app.ui.theme.DsiStarColor
+import com.cista.app.ui.theme.CistaMonoTextStyle
+import com.cista.app.ui.theme.DsiCloverColorDark
+import com.cista.app.ui.theme.DsiHeartColorDark
+import com.cista.app.ui.theme.DsiStarColorDark
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import java.io.File
 
@@ -99,19 +120,33 @@ import java.io.File
 fun MediaViewerScreen(
     initialMediaId: String,
     viewModel: CistaViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onRequestFreeUpSpace: (List<MediaItemEntity>) -> Unit = {}
 ) {
-    // Intercept Android back gesture so exiting a photo NEVER closes the app
     BackHandler(onBack = onBack)
 
     val context = LocalContext.current
-    val filtered by viewModel.filteredMedia.collectAsState()
-    val allMedia by viewModel.allMedia.collectAsState()
-    val trashed by viewModel.trashedMedia.collectAsState()
-    val transferState by viewModel.viewerTransfer.collectAsState()
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
 
-    val mediaList = remember(filtered, allMedia, trashed, initialMediaId) {
+    val usesAlbumScope by viewModel.viewerUsesAlbumScope.collectAsStateWithLifecycle()
+    val albumItems by viewModel.albumDetailItems.collectAsStateWithLifecycle()
+    val filtered by viewModel.filteredMedia.collectAsStateWithLifecycle()
+    val allMedia by viewModel.allMedia.collectAsStateWithLifecycle()
+    val trashed by viewModel.trashedMedia.collectAsStateWithLifecycle()
+    val transferByMediaId by viewModel.viewerTransferByMediaId.collectAsStateWithLifecycle()
+    val snackbarMsg by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+
+    LaunchedEffect(snackbarMsg) {
+        snackbarMsg?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            viewModel.consumeMessage()
+        }
+    }
+
+    val mediaList = remember(usesAlbumScope, albumItems, filtered, allMedia, trashed, initialMediaId) {
         when {
+            usesAlbumScope && albumItems.any { it.id == initialMediaId } -> albumItems
             filtered.any { it.id == initialMediaId } -> filtered
             allMedia.any { it.id == initialMediaId } -> allMedia
             else -> trashed.filter { it.id == initialMediaId }
@@ -119,7 +154,12 @@ fun MediaViewerScreen(
     }
 
     if (mediaList.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+            contentAlignment = Alignment.Center
+        ) {
             Text("Elemento no encontrado", color = Color.White)
         }
         return
@@ -131,101 +171,142 @@ fun MediaViewerScreen(
 
     val pagerState = rememberPagerState(initialPage = startIndex) { mediaList.size }
     val currentItem = mediaList[pagerState.currentPage.coerceIn(0, mediaList.lastIndex)]
+    val transferState = transferByMediaId[currentItem.id] ?: ViewerTransferState()
 
     LaunchedEffect(currentItem.id) {
-        viewModel.openViewer(currentItem.id)
+        viewModel.openViewer(currentItem.id, fromAlbumScope = usesAlbumScope)
     }
 
+    var showChrome by remember { mutableStateOf(true) }
     var showInfoSheet by remember { mutableStateOf(false) }
-    var dragDismissOffset by remember { mutableFloatStateOf(0f) }
+    var showFreeSingleDialog by remember { mutableStateOf(false) }
+    val dismissOffset = remember { Animatable(0f) }
 
     Scaffold(
         containerColor = Color.Black,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Black.copy(alpha = 0.72f),
-                    titleContentColor = Color.White,
-                    navigationIconContentColor = Color.White,
-                    actionIconContentColor = Color.White
-                ),
-                title = {
-                    Column {
-                        Text(currentItem.fileName, maxLines = 1, style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "${pagerState.currentPage + 1}/${mediaList.size} · ${syncStateSpanishLabel(currentItem.syncState)}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White.copy(alpha = 0.75f)
-                        )
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver a la galería")
-                    }
-                },
-                actions = {
-                    IconButton(onClick = {
-                        shareMediaItem(context, currentItem, viewModel)
-                    }) {
-                        Icon(Icons.Default.Share, contentDescription = "Compartir")
-                    }
-                    if (!currentItem.isInCloud && currentItem.hasLocalCopy) {
-                        IconButton(onClick = { viewModel.uploadSingleItem(currentItem) }) {
-                            Icon(Icons.Default.CloudUpload, contentDescription = "Respaldar ahora")
+            AnimatedVisibility(
+                visible = showChrome,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.Black.copy(alpha = 0.72f),
+                        titleContentColor = Color.White,
+                        navigationIconContentColor = Color.White,
+                        actionIconContentColor = Color.White
+                    ),
+                    title = {
+                        Column {
+                            Text(
+                                currentItem.fileName,
+                                maxLines = 1,
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                "${pagerState.currentPage + 1}/${mediaList.size} · ${syncStateSpanishLabel(currentItem.syncState)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White.copy(alpha = 0.80f)
+                            )
+                        }
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Volver"
+                            )
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = {
+                            scope.launch { shareMediaItem(context, currentItem, viewModel) }
+                        }) {
+                            Icon(Icons.Rounded.Share, contentDescription = "Compartir")
+                        }
+                        if (!currentItem.isInCloud && currentItem.hasLocalCopy) {
+                            IconButton(
+                                enabled = !transferState.isLoading,
+                                onClick = { viewModel.uploadSingleItem(currentItem) }
+                            ) {
+                                Icon(Icons.Rounded.CloudUpload, contentDescription = "Respaldar ahora")
+                            }
+                        }
+                        if (currentItem.isInCloud && !currentItem.hasLocalCopy) {
+                            IconButton(
+                                enabled = !transferState.isLoading,
+                                onClick = { viewModel.downloadCloudItem(currentItem, saveToGallery = true) }
+                            ) {
+                                Icon(Icons.Rounded.CloudDownload, contentDescription = "Descargar al teléfono")
+                            }
+                        }
+                        if (currentItem.syncState == SyncState.BACKED_UP &&
+                            currentItem.hasLocalCopy &&
+                            currentItem.verifiedAt != null
+                        ) {
+                            IconButton(onClick = { showFreeSingleDialog = true }) {
+                                Icon(
+                                    Icons.Rounded.CleaningServices,
+                                    contentDescription = "Liberar copia local"
+                                )
+                            }
+                        }
+                        IconButton(onClick = { showInfoSheet = true }) {
+                            Icon(Icons.Rounded.Info, contentDescription = "Metadatos")
+                        }
+                        IconButton(onClick = {
+                            viewModel.moveToTrash(listOf(currentItem.id))
+                            if (mediaList.size <= 1) onBack()
+                        }) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Mover a papelera")
                         }
                     }
-                    if (currentItem.isInCloud && !currentItem.hasLocalCopy) {
-                        IconButton(onClick = { viewModel.downloadCloudItem(currentItem, saveToGallery = true) }) {
-                            Icon(Icons.Default.CloudDownload, contentDescription = "Descargar al teléfono")
-                        }
-                    }
-                    IconButton(onClick = { showInfoSheet = true }) {
-                        Icon(Icons.Default.Info, contentDescription = "Metadatos")
-                    }
-                    IconButton(onClick = {
-                        viewModel.moveToTrash(listOf(currentItem.id))
-                        if (mediaList.size <= 1) onBack()
-                    }) {
-                        Icon(Icons.Default.DeleteOutline, contentDescription = "Mover a papelera")
-                    }
-                }
-            )
+                )
+            }
         },
         bottomBar = {
-            // Nintendo DSi exclusive 3-mark bar (❤️ Corazón · 🍀 Trébol · ⭐ Estrella)
-            Surface(
-                color = Color.Black.copy(alpha = 0.78f),
-                modifier = Modifier.fillMaxWidth().navigationBarsPadding()
+            AnimatedVisibility(
+                visible = showChrome,
+                enter = fadeIn(),
+                exit = fadeOut()
             ) {
-                Row(
+                Surface(
+                    color = Color.Black.copy(alpha = 0.78f),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
+                        .navigationBarsPadding()
                 ) {
-                    DsiMarkButton(
-                        mark = DsiMark.HEART,
-                        active = currentItem.effectiveMark == DsiMark.HEART,
-                        icon = Icons.Default.Favorite,
-                        activeColor = DsiHeartColor,
-                        onClick = { viewModel.toggleDsiMark(currentItem, DsiMark.HEART) }
-                    )
-                    DsiMarkButton(
-                        mark = DsiMark.CLOVER,
-                        active = currentItem.effectiveMark == DsiMark.CLOVER,
-                        icon = Icons.Default.Eco,
-                        activeColor = DsiCloverColor,
-                        onClick = { viewModel.toggleDsiMark(currentItem, DsiMark.CLOVER) }
-                    )
-                    DsiMarkButton(
-                        mark = DsiMark.STAR,
-                        active = currentItem.effectiveMark == DsiMark.STAR,
-                        icon = Icons.Default.Star,
-                        activeColor = DsiStarColor,
-                        onClick = { viewModel.toggleDsiMark(currentItem, DsiMark.STAR) }
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        DsiMarkButton(
+                            mark = DsiMark.HEART,
+                            active = currentItem.effectiveMark == DsiMark.HEART,
+                            icon = Icons.Rounded.Favorite,
+                            activeColor = DsiHeartColorDark,
+                            onClick = { viewModel.toggleDsiMark(currentItem, DsiMark.HEART) }
+                        )
+                        DsiMarkButton(
+                            mark = DsiMark.CLOVER,
+                            active = currentItem.effectiveMark == DsiMark.CLOVER,
+                            icon = CistaIcons.CloverFilled,
+                            activeColor = DsiCloverColorDark,
+                            onClick = { viewModel.toggleDsiMark(currentItem, DsiMark.CLOVER) }
+                        )
+                        DsiMarkButton(
+                            mark = DsiMark.STAR,
+                            active = currentItem.effectiveMark == DsiMark.STAR,
+                            icon = Icons.Rounded.Star,
+                            activeColor = DsiStarColorDark,
+                            onClick = { viewModel.toggleDsiMark(currentItem, DsiMark.STAR) }
+                        )
+                    }
                 }
             }
         }
@@ -236,24 +317,35 @@ fun MediaViewerScreen(
                 .padding(padding)
                 .background(Color.Black)
                 .graphicsLayer {
-                    translationY = dragDismissOffset.coerceAtLeast(0f)
+                    translationY = dismissOffset.value.coerceAtLeast(0f)
+                    alpha = (1f - (dismissOffset.value / 700f)).coerceIn(0.45f, 1f)
+                }
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = { showChrome = !showChrome })
                 }
                 .pointerInput(Unit) {
                     detectVerticalDragGestures(
                         onVerticalDrag = { _, dragAmount ->
-                            if (dragAmount > 0 || dragDismissOffset > 0f) {
-                                dragDismissOffset = (dragDismissOffset + dragAmount).coerceAtLeast(0f)
+                            if (dragAmount > 0 || dismissOffset.value > 0f) {
+                                scope.launch {
+                                    dismissOffset.snapTo((dismissOffset.value + dragAmount).coerceAtLeast(0f))
+                                }
                             }
                         },
                         onDragEnd = {
-                            if (dragDismissOffset > 190f) {
-                                dragDismissOffset = 0f
+                            if (dismissOffset.value > 180f) {
                                 onBack()
                             } else {
-                                dragDismissOffset = 0f
+                                scope.launch {
+                                    dismissOffset.animateTo(0f, animationSpec = spring(stiffness = 420f))
+                                }
                             }
                         },
-                        onDragCancel = { dragDismissOffset = 0f }
+                        onDragCancel = {
+                            scope.launch {
+                                dismissOffset.animateTo(0f, animationSpec = spring(stiffness = 420f))
+                            }
+                        }
                     )
                 }
         ) {
@@ -262,19 +354,24 @@ fun MediaViewerScreen(
                 modifier = Modifier.fillMaxSize()
             ) { page ->
                 val pageItem = mediaList[page]
+                val pageTransfer = transferByMediaId[pageItem.id] ?: ViewerTransferState()
                 ViewerPageContent(
                     item = pageItem,
                     isActivePage = page == pagerState.currentPage,
-                    isTransferLoading = transferState.isLoading,
+                    isTransferLoading = pageTransfer.isLoading,
+                    viewModel = viewModel,
                     onRequestDownloadToCache = { onDone ->
                         viewModel.downloadCloudItem(pageItem, saveToGallery = false, onReady = onDone)
-                    }
+                    },
+                    onToggleChrome = { showChrome = !showChrome }
                 )
             }
 
             if (transferState.isLoading) {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                    ),
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -285,7 +382,19 @@ fun MediaViewerScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(transferState.statusText.ifBlank { "Transfiriendo…" }, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                transferState.statusText.ifBlank { "Transfiriendo…" },
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                "${(transferState.progress * 100f).toInt().coerceIn(0, 100)}%",
+                                style = CistaMonoTextStyle
+                            )
+                        }
                         LinearProgressIndicator(
                             progress = { transferState.progress.coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth()
@@ -304,6 +413,30 @@ fun MediaViewerScreen(
             )
         }
     }
+
+    if (showFreeSingleDialog) {
+        AlertDialog(
+            onDismissRequest = { showFreeSingleDialog = false },
+            title = { Text("¿Liberar copia local?") },
+            text = {
+                Text(
+                    "Se borrará \"${currentItem.fileName}\" (${Formatters.formatBytes(currentItem.sizeBytes)}) de este teléfono. " +
+                        "Seguirá visible como vista previa en tu galería y podrás descargarlo en calidad original desde Telegram cuando quieras."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showFreeSingleDialog = false
+                        onRequestFreeUpSpace(listOf(currentItem))
+                    }
+                ) { Text("Liberar espacio") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFreeSingleDialog = false }) { Text("Cancelar") }
+            }
+        )
+    }
 }
 
 @Composable
@@ -317,24 +450,24 @@ private fun DsiMarkButton(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(20.dp),
-        color = if (active) activeColor.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f)
+        color = if (active) activeColor.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.10f)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = mark.label,
-                tint = if (active) activeColor else Color.White.copy(alpha = 0.72f),
+                tint = if (active) activeColor else Color.White.copy(alpha = 0.80f),
                 modifier = Modifier.size(18.dp)
             )
             Text(
                 text = mark.label,
-                color = if (active) activeColor else Color.White.copy(alpha = 0.8f),
+                color = if (active) activeColor else Color.White.copy(alpha = 0.85f),
                 style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
+                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
             )
         }
     }
@@ -345,17 +478,42 @@ private fun ViewerPageContent(
     item: MediaItemEntity,
     isActivePage: Boolean,
     isTransferLoading: Boolean,
-    onRequestDownloadToCache: ((File) -> Unit) -> Unit
+    viewModel: CistaViewModel,
+    onRequestDownloadToCache: ((File) -> Unit) -> Unit,
+    onToggleChrome: () -> Unit
 ) {
+    val context = LocalContext.current
     var playableUri by remember(item.id, item.localUri, item.cachedCloudPath) {
-        mutableStateOf(
-            when {
-                !item.localUri.isNullOrBlank() -> Uri.parse(item.localUri)
-                !item.cachedCloudPath.isNullOrBlank() && File(item.cachedCloudPath).exists() ->
-                    Uri.fromFile(File(item.cachedCloudPath))
-                else -> null
-            }
-        )
+        mutableStateOf(item.localUri?.let(Uri::parse))
+    }
+
+    // Resolve cached cloud file strictly off the Main Thread
+    LaunchedEffect(item.id, item.localUri, item.cachedCloudPath) {
+        playableUri = viewModel.resolvePlayableMediaUri(item)
+    }
+
+    val cloudPreviewRequest = remember(
+        item.id,
+        item.localThumbPath,
+        item.localHdPreviewPath,
+        item.telegramThumbFileId
+    ) {
+        val hasAny = !item.localHdPreviewPath.isNullOrBlank() ||
+            !item.localThumbPath.isNullOrBlank() ||
+            !item.telegramThumbFileId.isNullOrBlank()
+        if (!hasAny) null
+        else ImageRequest.Builder(context)
+            .data(
+                CloudThumbModel(
+                    mediaId = item.id,
+                    localThumbPath = item.localThumbPath,
+                    localHdPreviewPath = item.localHdPreviewPath,
+                    telegramThumbFileId = item.telegramThumbFileId,
+                    preferHd = true
+                )
+            )
+            .crossfade(false)
+            .build()
     }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -364,7 +522,11 @@ private fun ViewerPageContent(
             if (item.mediaType == MediaType.VIDEO) {
                 VideoPlayerBox(uri = uri, playWhenReady = isActivePage)
             } else {
-                ZoomableImageBox(model = uri, contentDescription = item.fileName)
+                ZoomableImageBox(
+                    model = uri,
+                    contentDescription = item.fileName,
+                    onTap = onToggleChrome
+                )
             }
         } else {
             Column(
@@ -372,62 +534,76 @@ private fun ViewerPageContent(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.padding(24.dp)
             ) {
-                if (!item.localThumbPath.isNullOrBlank()) {
+                if (cloudPreviewRequest != null) {
                     AsyncImage(
-                        model = File(item.localThumbPath),
+                        model = cloudPreviewRequest,
                         contentDescription = item.fileName,
                         contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxWidth().height(280.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(340.dp)
                     )
                 }
                 Text(
                     text = if (item.isChunked) {
-                        "Respaldado en Telegram (${item.chunkCount} partes · ${Formatters.formatBytes(item.sizeBytes)})"
+                        "Vista previa · Respaldado en Telegram (${item.chunkCount} partes · ${Formatters.formatBytes(item.sizeBytes)})"
                     } else {
-                        "Respaldado en Telegram (${Formatters.formatBytes(item.sizeBytes)})"
+                        "Vista previa · Respaldado en Telegram (${Formatters.formatBytes(item.sizeBytes)})"
                     },
-                    color = Color.White
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White.copy(alpha = 0.90f)
                 )
-                Button(
-                    enabled = !isTransferLoading,
-                    onClick = {
-                        onRequestDownloadToCache { file ->
-                            playableUri = Uri.fromFile(file)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        enabled = !isTransferLoading,
+                        onClick = {
+                            onRequestDownloadToCache { file ->
+                                playableUri = Uri.fromFile(file)
+                            }
                         }
+                    ) {
+                        Text(if (item.mediaType == MediaType.VIDEO) "Cargar y reproducir" else "Ver original")
                     }
-                ) {
-                    Text(if (item.mediaType == MediaType.VIDEO) "Cargar y reproducir" else "Ver en calidad original")
+                    OutlinedButton(
+                        enabled = !isTransferLoading,
+                        onClick = { viewModel.downloadCloudItem(item, saveToGallery = true) }
+                    ) {
+                        Text("Guardar", color = Color.White)
+                    }
                 }
             }
         }
     }
 }
 
-private fun shareMediaItem(context: Context, item: MediaItemEntity, viewModel: CistaViewModel) {
+private suspend fun shareMediaItem(context: Context, item: MediaItemEntity, viewModel: CistaViewModel) {
+    val resolvedUri = viewModel.resolvePlayableMediaUri(item)
     val shareUri: Uri? = when {
-        !item.localUri.isNullOrBlank() -> Uri.parse(item.localUri)
-        !item.cachedCloudPath.isNullOrBlank() && File(item.cachedCloudPath).exists() -> {
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(item.cachedCloudPath))
+        resolvedUri == null -> null
+        resolvedUri.scheme == "file" -> {
+            val file = File(resolvedUri.path ?: return)
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         }
-        else -> null
+        else -> resolvedUri
     }
     if (shareUri != null) {
-        launchShareIntent(context, shareUri, item.mimeType)
+        launchShareIntent(context, shareUri, item.mimeType, item.fileName)
     } else if (item.isInCloud) {
         viewModel.showMessage("Descargando desde Telegram para compartir…")
         viewModel.downloadCloudItem(item, saveToGallery = false) { file ->
             val contentUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-            launchShareIntent(context, contentUri, item.mimeType)
+            launchShareIntent(context, contentUri, item.mimeType, item.fileName)
         }
     } else {
         viewModel.showMessage("No hay archivo disponible para compartir.")
     }
 }
 
-private fun launchShareIntent(context: Context, uri: Uri, mimeType: String) {
+private fun launchShareIntent(context: Context, uri: Uri, mimeType: String, fileName: String) {
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = mimeType.ifBlank { "*/*" }
         putExtra(Intent.EXTRA_STREAM, uri)
+        clipData = ClipData.newRawUri(fileName, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     runCatching {
@@ -435,9 +611,13 @@ private fun launchShareIntent(context: Context, uri: Uri, mimeType: String) {
     }
 }
 
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ZoomableImageBox(model: Any, contentDescription: String) {
+private fun ZoomableImageBox(
+    model: Any,
+    contentDescription: String,
+    onTap: () -> Unit
+) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     val transformState = rememberTransformableState { zoomChange, panChange, _ ->
@@ -452,6 +632,19 @@ private fun ZoomableImageBox(model: Any, contentDescription: String) {
         contentScale = ContentScale.Fit,
         modifier = Modifier
             .fillMaxSize()
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = { onTap() },
+                    onDoubleTap = {
+                        if (scale > 1.05f) {
+                            scale = 1f
+                            offset = Offset.Zero
+                        } else {
+                            scale = 2.5f
+                        }
+                    }
+                )
+            }
             .graphicsLayer(
                 scaleX = scale,
                 scaleY = scale,
@@ -515,7 +708,7 @@ private fun MetadataDetailsSheet(
         MetaRow("Archivo", item.fileName)
         MetaRow("Estado", syncStateSpanishLabel(item.syncState))
         if (item.effectiveMark != DsiMark.NONE) {
-            MetaRow("Marcador DSi", "${item.effectiveMark.emoji} ${item.effectiveMark.label}")
+            MetaRow("Marcador", item.effectiveMark.label)
         }
         MetaRow("Tamaño", Formatters.formatBytes(item.sizeBytes))
         MetaRow("Formato", item.formatExtension)
@@ -532,7 +725,7 @@ private fun MetadataDetailsSheet(
             MetaRow("Color dominante", label)
         }
         if (item.isChunked) {
-            MetaRow("Respaldo fragmentado", "${item.chunkCount} partes de 19 MB (reensamblado automático)")
+            MetaRow("Respaldo fragmentado", "${item.chunkCount} partes de 19 MB")
         }
         item.sha256?.let { sha ->
             MetaRow("Huella SHA-256", "${sha.take(16)}…")
@@ -540,7 +733,7 @@ private fun MetadataDetailsSheet(
 
         if (item.aiLabelsList.isNotEmpty()) {
             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-            Text("Reconocimiento visual (offline)", fontWeight = FontWeight.SemiBold)
+            Text("Reconocimiento visual (sin conexión)", fontWeight = FontWeight.SemiBold)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 item.aiLabelsList.take(10).forEach { label ->
                     AssistChip(onClick = {}, label = { Text(label) })
@@ -607,8 +800,16 @@ private fun MetaRow(label: String, value: String) {
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        Text(
+            label,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium
+        )
         Spacer(modifier = Modifier.width(12.dp))
-        Text(value, fontWeight = FontWeight.Medium, style = MaterialTheme.typography.bodyMedium)
+        Text(
+            value,
+            fontWeight = FontWeight.Medium,
+            style = MaterialTheme.typography.bodyMedium
+        )
     }
 }

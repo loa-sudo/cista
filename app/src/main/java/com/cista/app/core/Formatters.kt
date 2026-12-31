@@ -15,22 +15,24 @@ object Formatters {
     private val decimalSymbols = DecimalFormatSymbols(spanishLocale)
 
     private val dateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+    private val cameraTimestampFormatter = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss")
     private val sectionMonthYearFormatter = DateTimeFormatter.ofPattern("MMMM yyyy", spanishLocale)
     private val sectionDayFormatter = DateTimeFormatter.ofPattern("d 'de' MMMM", spanishLocale)
     private val shortDateFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy", spanishLocale)
+
+    private val df1Local = ThreadLocal.withInitial { DecimalFormat("#,##0.0", decimalSymbols) }
+    private val df2Local = ThreadLocal.withInitial { DecimalFormat("#,##0.00", decimalSymbols) }
 
     fun formatBytes(bytes: Long): String {
         if (bytes < 0L) return "0 B"
         val kb = 1024.0
         val mb = kb * 1024.0
         val gb = mb * 1024.0
-        val df1 = DecimalFormat("#,##0.0", decimalSymbols)
-        val df2 = DecimalFormat("#,##0.00", decimalSymbols)
         return when {
             bytes < 1024L -> "$bytes B"
-            bytes < 1024L * 1024L -> "${df1.format(bytes / kb)} KB"
-            bytes < 1024L * 1024L * 1024L -> "${df1.format(bytes / mb)} MB"
-            else -> "${df2.format(bytes / gb)} GB"
+            bytes < 1024L * 1024L -> "${df1Local.get()!!.format(bytes / kb)} KB"
+            bytes < 1024L * 1024L * 1024L -> "${df1Local.get()!!.format(bytes / mb)} MB"
+            else -> "${df2Local.get()!!.format(bytes / gb)} GB"
         }
     }
 
@@ -50,6 +52,11 @@ object Formatters {
     fun formatTimestamp(epochMillis: Long, zoneId: ZoneId = ZoneId.systemDefault()): String {
         if (epochMillis <= 0L) return "Desconocida"
         return Instant.ofEpochMilli(epochMillis).atZone(zoneId).format(dateTimeFormatter)
+    }
+
+    fun formatCameraTimestamp(epochMillis: Long, zoneId: ZoneId = ZoneId.systemDefault()): String {
+        if (epochMillis <= 0L) return "--/--/---- --:--:--"
+        return Instant.ofEpochMilli(epochMillis).atZone(zoneId).format(cameraTimestampFormatter)
     }
 
     fun formatShortDate(epochMillis: Long, zoneId: ZoneId = ZoneId.systemDefault()): String {

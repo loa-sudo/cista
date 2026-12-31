@@ -58,6 +58,26 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- Lazy startup: initialize ML Kit strictly on demand inside OnDemandVisualAnalyzer -->
+        <provider
+            android:name="com.google.mlkit.common.internal.MlKitInitProvider"
+            android:authorities="${applicationId}.mlkitinitprovider"
+            android:exported="false"
+            tools:node="remove" />
+
+        <!-- Lazy startup: initialize WorkManager on first use via CistaApp (Configuration.Provider)
+             while preserving ProcessLifecycleInitializer, EmojiCompatInitializer, and ProfileInstallerInitializer -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
+        </provider>
     </application>
 
 </manifest>

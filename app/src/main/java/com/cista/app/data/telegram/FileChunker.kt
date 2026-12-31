@@ -41,6 +41,109 @@ object FileChunker {
     }
 
     /**
+     * Memory- and disk-bounded streaming chunker: writes at most ONE temporary part file in
+     * [workDir] at a time, invokes [onPartReady], and deletes that part immediately in a finally
+     * block (even if [onPartReady] throws). Returns the full-file lowercase SHA-256 hex digest.
+     */
+    suspend fun splitStreaming(
+        input: InputStream,
+        originalFileName: String,
+        totalSizeBytes: Long,
+        workDir: File,
+        chunkSizeBytes: Long = DEFAULT_CHUNK_SIZE_BYTES,
+        onPartReady: suspend (partIndex: Int, totalParts: Int, partFile: File, partSha256: String) -> Unit
+    ): String {
+        require(chunkSizeBytes > 0L) { "El tamaño de fragmento debe ser mayor que cero." }
+        workDir.mkdirs()
+
+        val expectedParts = calculatePartCount(totalSizeBytes, chunkSizeBytes)
+        val fullDigest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(64 * 1024)
+
+        var partIndex = 1
+        var bytesInPart = 0L
+        var emittedAnyPart = false
+        var partDigest = MessageDigest.getInstance("SHA-256")
+        var currentPartFile = File(workDir, "part_$partIndex.bin")
+        var partOut = FileOutputStream(currentPartFile)
+
+        suspend fun flushAndDispatchCurrentPart() {
+            partOut.flush()
+            partOut.close()
+            val partSha = partDigest.digest().toHex()
+            val fileToSend = currentPartFile
+            val idxToSend = partIndex
+            emittedAnyPart = true
+            try {
+                onPartReady(idxToSend, expectedParts, fileToSend, partSha)
+            } finally {
+                fileToSend.delete()
+            }
+        }
+
+        var readBuffer = input.read(buffer)
+        try {
+            while (readBuffer != -1) {
+                fullDigest.update(buffer, 0, readBuffer)
+                var offset = 0
+                var remaining = readBuffer
+                while (remaining > 0) {
+                    val spaceLeftLong = chunkSizeBytes - bytesInPart
+                    val toWrite = minOf(remaining.toLong(), spaceLeftLong).toInt()
+                    partOut.write(buffer, offset, toWrite)
+                    partDigest.update(buffer, offset, toWrite)
+                    bytesInPart += toWrite
+                    offset += toWrite
+                    remaining -= toWrite
+
+                    if (bytesInPart >= chunkSizeBytes) {
+                        flushAndDispatchCurrentPart()
+                        partIndex++
+                        bytesInPart = 0L
+                        partDigest = MessageDigest.getInstance("SHA-256")
+                        currentPartFile = File(workDir, "part_$partIndex.bin")
+                        val hasMoreInBuffer = remaining > 0
+                        if (hasMoreInBuffer) {
+                            partOut = FileOutputStream(currentPartFile)
+                        } else {
+                            // Peek next read before creating a trailing file so exact multiples don't emit an empty part
+                            val nextChunk = input.read(buffer)
+                            if (nextChunk == -1) {
+                                readBuffer = -1
+                                remaining = 0
+                                break
+                            }
+                            partOut = FileOutputStream(currentPartFile)
+                            fullDigest.update(buffer, 0, nextChunk)
+                            readBuffer = nextChunk
+                            offset = 0
+                            remaining = nextChunk
+                        }
+                    }
+                }
+                if (readBuffer != -1) {
+                    readBuffer = input.read(buffer)
+                }
+            }
+
+            if (bytesInPart > 0L || !emittedAnyPart) {
+                flushAndDispatchCurrentPart()
+            } else {
+                runCatching { partOut.close() }
+                currentPartFile.delete()
+            }
+        } catch (t: Throwable) {
+            runCatching { partOut.close() }
+            currentPartFile.delete()
+            throw t
+        } finally {
+            runCatching { partOut.close() }
+        }
+
+        return fullDigest.digest().toHex()
+    }
+
+    /**
      * Splits an input stream into sequential temporary part files in [workDir],
      * computing per-part SHA-256 and returning both the full-file SHA-256 and chunk list.
      */
@@ -72,13 +175,12 @@ object FileChunker {
                 var offset = 0
                 var remaining = read
                 while (remaining > 0) {
-                    val spaceLeft = (chunkSizeBytes - bytesInCurrentPart).toInt()
-                    val toWrite = minOf(remaining, spaceLeft)
-                    partOut.write(buffer, offset, toWrite)
-                    partDigest.update(buffer, offset, toWrite)
-                    bytesInCurrentPart += toWrite
-                    offset += toWrite
-                    remaining -= toWrite
+                    val spaceLeft = minOf(remaining.toLong(), chunkSizeBytes - bytesInCurrentPart).toInt()
+                    partOut.write(buffer, offset, spaceLeft)
+                    partDigest.update(buffer, offset, spaceLeft)
+                    bytesInCurrentPart += spaceLeft
+                    offset += spaceLeft
+                    remaining -= spaceLeft
 
                     if (bytesInCurrentPart >= chunkSizeBytes) {
                         partOut.flush()

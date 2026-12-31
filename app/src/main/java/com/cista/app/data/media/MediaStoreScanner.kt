@@ -1,9 +1,11 @@
 package com.cista.app.data.media
 
 import android.app.PendingIntent
+import android.app.RecoverableSecurityException
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
+import android.content.IntentSender
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -17,16 +19,22 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
+sealed class LegacyDeleteResult {
+    data class Deleted(val deletedIds: List<String>) : LegacyDeleteResult()
+    data class RequiresUserConsent(
+        val deletedIds: List<String>,
+        val intentSender: IntentSender,
+        val pendingItem: MediaItemEntity
+    ) : LegacyDeleteResult()
+}
+
 class MediaStoreScanner(
     private val context: Context,
     private val mediaDao: MediaDao
 ) {
 
     /**
-     * Scans device photos and videos from Android MediaStore and reconciles them with Room DB:
-     * - New local files are inserted as LOCAL_ONLY
-     * - Existing backed-up items keep their Telegram metadata & syncState
-     * - Items deleted externally from the device become CLOUD_ONLY (if backed up) or are removed if local-only
+     * Scans device photos and videos from Android MediaStore and reconciles them with Room DB.
      */
     suspend fun syncDeviceGallery(): Int = withContext(Dispatchers.IO) {
         val deviceItems = mutableListOf<ScannedLocalMedia>()
@@ -83,7 +91,7 @@ class MediaStoreScanner(
             mediaDao.upsertAll(toUpsert)
         }
 
-        // Handle files that disappeared from the device storage
+        // Handle files that disappeared from the device storage (chunked bulk DAOs handle >999 IDs)
         val missingLocalOnlyIds = mutableListOf<String>()
         val missingBackedUpIds = mutableListOf<String>()
         for (existing in existingAll) {
@@ -97,7 +105,7 @@ class MediaStoreScanner(
             }
         }
         if (missingBackedUpIds.isNotEmpty()) {
-            mediaDao.markLocalFreed(missingBackedUpIds)
+            mediaDao.markLocalFreedBatch(missingBackedUpIds)
         }
         if (missingLocalOnlyIds.isNotEmpty()) {
             mediaDao.deleteByIds(missingLocalOnlyIds)
@@ -107,14 +115,16 @@ class MediaStoreScanner(
     }
 
     /**
-     * Saves a downloaded cloud file back into the user's device gallery (Pictures/Cista or Movies/Cista)
-     * preserving original filename and MIME type.
+     * Saves a downloaded cloud file back into the user's device gallery preserving original
+     * filename, MIME type, DATE_TAKEN, and subfolder (Pictures/Cista/<bucket> or Movies/Cista/<bucket>).
      */
     suspend fun saveFileToDeviceGallery(
         sourceFile: File,
         fileName: String,
         mimeType: String,
-        mediaType: MediaType
+        mediaType: MediaType,
+        dateTakenMillis: Long = System.currentTimeMillis(),
+        bucketName: String? = null
     ): Uri? = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         val collection = if (mediaType == MediaType.VIDEO) {
@@ -131,16 +141,26 @@ class MediaStoreScanner(
             }
         }
 
+        val safeSubfolder = bucketName
+            ?.trim()
+            ?.replace(Regex("[^a-zA-Z0-9 _-]"), "")
+            ?.takeIf { it.isNotBlank() && !it.equals("Cista", ignoreCase = true) }
+
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
             put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+            if (dateTakenMillis > 0L) {
+                put(MediaStore.MediaColumns.DATE_TAKEN, dateTakenMillis)
+                put(MediaStore.MediaColumns.DATE_MODIFIED, dateTakenMillis / 1000L)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val baseDir = if (mediaType == MediaType.VIDEO) {
                     Environment.DIRECTORY_MOVIES
                 } else {
                     Environment.DIRECTORY_PICTURES
                 }
-                put(MediaStore.MediaColumns.RELATIVE_PATH, "$baseDir/Cista")
+                val relPath = if (safeSubfolder != null) "$baseDir/Cista/$safeSubfolder" else "$baseDir/Cista"
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
         }
@@ -164,32 +184,58 @@ class MediaStoreScanner(
     }
 
     /**
-     * On Android 11+ (API 30+), creates an OS-verified MediaStore delete confirmation PendingIntent
-     * for safely freeing local copies of verified Telegram backups.
+     * On Android 11+ (API 30+), creates chunked OS-verified MediaStore delete confirmation
+     * PendingIntents (<= 250 URIs each to avoid TransactionTooLargeException on huge galleries).
      */
-    fun createNativeDeleteIntent(items: List<MediaItemEntity>): PendingIntent? {
-        val uris = items.mapNotNull { it.localUri?.let(Uri::parse) }
-        if (uris.isEmpty()) return null
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            MediaStore.createDeleteRequest(context.contentResolver, uris)
-        } else {
-            null
+    fun createNativeDeleteIntents(items: List<MediaItemEntity>): List<Pair<PendingIntent, List<MediaItemEntity>>> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptyList()
+        val withUri = items.filter { !it.localUri.isNullOrBlank() }
+        if (withUri.isEmpty()) return emptyList()
+        return withUri.chunked(DELETE_REQUEST_CHUNK_SIZE).mapNotNull { chunk ->
+            val uris = chunk.mapNotNull { it.localUri?.let(Uri::parse) }
+            if (uris.isEmpty()) null
+            else MediaStore.createDeleteRequest(context.contentResolver, uris) to chunk
         }
     }
 
+    fun createNativeDeleteIntent(items: List<MediaItemEntity>): PendingIntent? {
+        return createNativeDeleteIntents(items).firstOrNull()?.first
+    }
+
     /**
-     * Legacy fallback for Android 8.0–10 (API 26–29) where createDeleteRequest does not exist.
+     * Handles Android 8–10 (API 26–29) local MediaStore deletion, surfacing API 29
+     * RecoverableSecurityException IntentSender cleanly so the UI can ask the user for consent.
      */
-    suspend fun deleteLocalLegacy(items: List<MediaItemEntity>): List<String> = withContext(Dispatchers.IO) {
-        val deletedIds = mutableListOf<String>()
-        for (item in items) {
-            val uri = item.localUri?.let(Uri::parse) ?: continue
-            val rows = runCatching { context.contentResolver.delete(uri, null, null) }.getOrDefault(0)
-            if (rows > 0) {
-                deletedIds.add(item.id)
+    suspend fun deleteLocalSingleOrLegacy(items: List<MediaItemEntity>): LegacyDeleteResult =
+        withContext(Dispatchers.IO) {
+            val deletedIds = mutableListOf<String>()
+            for (item in items) {
+                val uri = item.localUri?.let(Uri::parse) ?: continue
+                try {
+                    val rows = context.contentResolver.delete(uri, null, null)
+                    if (rows > 0) {
+                        deletedIds.add(item.id)
+                    }
+                } catch (ex: SecurityException) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && ex is RecoverableSecurityException) {
+                        return@withContext LegacyDeleteResult.RequiresUserConsent(
+                            deletedIds = deletedIds,
+                            intentSender = ex.userAction.actionIntent.intentSender,
+                            pendingItem = item
+                        )
+                    }
+                } catch (_: Throwable) {
+                    // Skip unreadable/stale URI safely
+                }
             }
+            LegacyDeleteResult.Deleted(deletedIds)
         }
-        deletedIds
+
+    suspend fun deleteLocalLegacy(items: List<MediaItemEntity>): List<String> {
+        return when (val result = deleteLocalSingleOrLegacy(items)) {
+            is LegacyDeleteResult.Deleted -> result.deletedIds
+            is LegacyDeleteResult.RequiresUserConsent -> result.deletedIds
+        }
     }
 
     private fun queryMediaStore(isVideo: Boolean): List<ScannedLocalMedia> {
@@ -269,6 +315,10 @@ class MediaStoreScanner(
             }
         }
         return results
+    }
+
+    companion object {
+        const val DELETE_REQUEST_CHUNK_SIZE = 250
     }
 }
 

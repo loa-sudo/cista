@@ -11,12 +11,16 @@ import com.cista.app.data.local.SyncState
 import com.cista.app.data.local.TelegramChunkEntity
 import com.cista.app.data.media.MediaMetadataExtractor
 import com.cista.app.data.media.MediaStoreScanner
+import com.cista.app.data.media.PreviewStorageManager
 import com.cista.app.data.media.TelegramCaptionFormatter
 import com.cista.app.data.media.ThumbnailGenerator
 import com.cista.app.data.telegram.FileChunker
 import com.cista.app.data.telegram.TelegramBotApiClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -37,6 +41,7 @@ class MediaTransferEngine(
     private val chunkDao: ChunkDao,
     private val metadataExtractor: MediaMetadataExtractor,
     private val thumbnailGenerator: ThumbnailGenerator,
+    private val previewStorage: PreviewStorageManager,
     private val scanner: MediaStoreScanner
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -44,21 +49,20 @@ class MediaTransferEngine(
     private val workDir: File
         get() = File(context.cacheDir, "cista_transfer_work").apply { mkdirs() }
 
-    private val previewCacheDir: File
-        get() = File(context.cacheDir, "cista_cloud_previews").apply { mkdirs() }
-
     /**
      * Uploads a single local photo or video faithfully (no compression) with Spanish HTML metadata.
+     * - Persists both 320px JPEG thumb and crisp ~900px WebP preview in noBackupFilesDir.
      * - Deduplicates via SHA-256 against already-backed-up items.
-     * - <= 20 MB: single sendDocument message.
-     * - > 20 MB: transparent 19 MB chunks via FileChunker.
+     * - <= 20 MB: single sendDocument message with live throttled progress.
+     * - > 20 MB: disk-bounded streaming 19 MB chunks via FileChunker.splitStreaming with immediate
+     *   per-part persistence and exact resume on interruption.
      */
     suspend fun uploadMediaItem(
         item: MediaItemEntity,
         onProgress: suspend (Float) -> Unit = {},
         onStatusMessage: suspend (String) -> Unit = {}
     ): MediaItemEntity = withContext(Dispatchers.IO) {
-        val cfg = configStore.config.value
+        val cfg = configStore.awaitSecretsLoaded()
         require(cfg.isConfigured) { "Configura tu bot y canal de Telegram primero." }
         val localUriStr = item.localUri
             ?: throw IllegalStateException("Este elemento ya no tiene copia local en el teléfono.")
@@ -82,6 +86,7 @@ class MediaTransferEngine(
                 isChunked = duplicate.isChunked,
                 chunkCount = duplicate.chunkCount,
                 localThumbPath = duplicate.localThumbPath ?: item.localThumbPath,
+                localHdPreviewPath = duplicate.localHdPreviewPath ?: item.localHdPreviewPath,
                 metadataJson = duplicate.metadataJson ?: item.metadataJson,
                 lastError = null,
                 verifiedAt = System.currentTimeMillis()
@@ -101,10 +106,26 @@ class MediaTransferEngine(
         val now = System.currentTimeMillis()
         val richMeta = metadataExtractor.extractMetadata(item, now)
         val metadataJson = json.encodeToString(richMeta)
-        val thumbFile = thumbnailGenerator.generateTelegramThumbnail(item.id, localUri, item.mediaType)
+        val previews = thumbnailGenerator.generateUploadPreviews(
+            localUri = localUri,
+            mediaId = item.id,
+            mediaType = item.mediaType,
+            generateHdWebp = cfg.hdCloudPreviewsEnabled,
+            hdBudgetMb = cfg.hdPreviewBudgetMb
+        )
+        val thumbFile = previews.telegramThumbFile
+        val hdPreviewFile = previews.hdPreviewFile
 
+        if (thumbFile != null || hdPreviewFile != null) {
+            mediaDao.updatePreviewPaths(
+                id = item.id,
+                localThumbPath = thumbFile?.absolutePath ?: item.localThumbPath,
+                localHdPreviewPath = hdPreviewFile?.absolutePath ?: item.localHdPreviewPath
+            )
+        }
+
+        val progressScope = this
         val updatedEntity = if (!FileChunker.needsChunking(item.sizeBytes)) {
-            // <= 20 MB: upload intact original bytes in a single message
             val tempCopy = copyUriToTempFile(localUri, "upload_${item.id}_${sanitizeFileName(item.fileName)}")
             try {
                 val caption = TelegramCaptionFormatter.formatPrimaryCaption(
@@ -124,7 +145,9 @@ class MediaTransferEngine(
                         captionHtml = caption,
                         thumbnailFile = thumbFile,
                         topicId = cfg.selectedTopicId,
-                        onProgress = { p -> /* invoked synchronously on IO */ }
+                        onProgress = { fraction ->
+                            progressScope.launch { onProgress(fraction) }
+                        }
                     )
                 }
                 onProgress(1f)
@@ -145,6 +168,7 @@ class MediaTransferEngine(
                     isChunked = false,
                     chunkCount = 1,
                     localThumbPath = thumbFile?.absolutePath ?: item.localThumbPath,
+                    localHdPreviewPath = hdPreviewFile?.absolutePath ?: item.localHdPreviewPath,
                     metadataJson = metadataJson,
                     lastError = null,
                     verifiedAt = System.currentTimeMillis()
@@ -153,93 +177,105 @@ class MediaTransferEngine(
                 tempCopy.delete()
             }
         } else {
-            // > 20 MB: transparent 19 MB chunking & manifest storage
             val chunkWork = File(workDir, "chunks_${item.id}").apply { mkdirs() }
             try {
-                onStatusMessage("Dividiendo archivo grande en partes de 19 MB…")
-                val (computedSha, specs) = context.contentResolver.openInputStream(localUri)?.use { stream ->
-                    FileChunker.splitStream(
-                        input = stream,
-                        originalFileName = item.fileName,
-                        totalSizeBytes = item.sizeBytes,
-                        workDir = chunkWork
-                    )
-                } ?: throw IllegalStateException("No se pudo leer el archivo local para dividirlo.")
-
+                val expectedTotalParts = FileChunker.calculatePartCount(item.sizeBytes)
                 val existingChunksByPart = chunkDao.getChunksForMedia(item.id)
-                    .filter { it.totalParts == specs.size }
+                    .filter { it.totalParts == expectedTotalParts }
                     .associateBy { it.partIndex }
 
-                if (item.sha256 != computedSha) {
-                    mediaDao.updateSha256(item.id, computedSha)
+                if (item.sha256 != sha256) {
+                    mediaDao.updateSha256(item.id, sha256)
                 }
 
                 val uploadedChunks = mutableListOf<TelegramChunkEntity>()
                 var firstMessageId: Long? = existingChunksByPart[1]?.messageId
                 var firstThumbFileId: String? = item.telegramThumbFileId
 
-                for ((idx, spec) in specs.withIndex()) {
-                    val alreadyUploaded = existingChunksByPart[spec.partIndex]
-                    if (alreadyUploaded != null && alreadyUploaded.partSha256.equals(spec.sha256, ignoreCase = true)) {
-                        uploadedChunks.add(alreadyUploaded)
-                        spec.file.delete()
-                        onStatusMessage("Parte ${spec.partIndex}/${spec.totalParts} ya estaba en Telegram (retomando)…")
-                        onProgress((idx + 1).toFloat() / specs.size.toFloat())
-                        continue
-                    }
+                onStatusMessage("Transmitiendo archivo grande en partes de 19 MB…")
+                val computedSha = context.contentResolver.openInputStream(localUri)?.use { stream ->
+                    FileChunker.splitStreaming(
+                        input = stream,
+                        originalFileName = item.fileName,
+                        totalSizeBytes = item.sizeBytes,
+                        workDir = chunkWork,
+                        chunkSizeBytes = FileChunker.DEFAULT_CHUNK_SIZE_BYTES
+                    ) { partIndex, totalParts, partFile, partSha256 ->
+                        val alreadyUploaded = existingChunksByPart[partIndex]
+                        if (alreadyUploaded != null &&
+                            alreadyUploaded.partSha256.equals(partSha256, ignoreCase = true)
+                        ) {
+                            uploadedChunks.add(alreadyUploaded)
+                            onStatusMessage("Parte $partIndex/$totalParts ya estaba en Telegram (retomando)…")
+                            onProgress(partIndex.toFloat() / totalParts.toFloat())
+                            return@splitStreaming
+                        }
 
-                    onStatusMessage("Subiendo parte ${spec.partIndex}/${spec.totalParts} de ${item.fileName}…")
-                    val caption = if (spec.partIndex == 1) {
-                        TelegramCaptionFormatter.formatPrimaryCaption(
-                            meta = richMeta,
-                            includeGps = cfg.includeGpsInCaption,
-                            chunkInfo = spec.partIndex to spec.totalParts,
-                            extraUserTags = item.tagsList
-                        )
-                    } else {
-                        TelegramCaptionFormatter.formatContinuationPartCaption(
-                            originalFileName = item.fileName,
-                            partIndex = spec.partIndex,
-                            totalParts = spec.totalParts
-                        )
-                    }
+                        val uploadName = FileChunker.chunkUploadFileName(item.fileName, partIndex, totalParts)
+                        val partSize = partFile.length()
+                        onStatusMessage("Subiendo parte $partIndex/$totalParts de ${item.fileName}…")
+                        val caption = if (partIndex == 1) {
+                            TelegramCaptionFormatter.formatPrimaryCaption(
+                                meta = richMeta,
+                                includeGps = cfg.includeGpsInCaption,
+                                chunkInfo = partIndex to totalParts,
+                                extraUserTags = item.tagsList
+                            )
+                        } else {
+                            TelegramCaptionFormatter.formatContinuationPartCaption(
+                                originalFileName = item.fileName,
+                                partIndex = partIndex,
+                                totalParts = totalParts
+                            )
+                        }
 
-                    val msg = executeWithRateLimitRetry(onStatusMessage) {
-                        api.sendDocument(
-                            token = cfg.botToken,
-                            chatId = cfg.chatId,
-                            file = spec.file,
-                            uploadFileName = spec.uploadName,
-                            mimeType = "application/octet-stream",
-                            captionHtml = caption,
-                            thumbnailFile = if (spec.partIndex == 1) thumbFile else null,
-                            topicId = cfg.selectedTopicId
+                        val baseProgress = (partIndex - 1).toFloat() / totalParts.toFloat()
+                        val partWeight = 1f / totalParts.toFloat()
+                        val msg = executeWithRateLimitRetry(onStatusMessage) {
+                            api.sendDocument(
+                                token = cfg.botToken,
+                                chatId = cfg.chatId,
+                                file = partFile,
+                                uploadFileName = uploadName,
+                                mimeType = "application/octet-stream",
+                                captionHtml = caption,
+                                thumbnailFile = if (partIndex == 1) thumbFile else null,
+                                topicId = cfg.selectedTopicId,
+                                onProgress = { partFraction ->
+                                    progressScope.launch {
+                                        onProgress((baseProgress + partFraction * partWeight).coerceIn(0f, 1f))
+                                    }
+                                }
+                            )
+                        }
+                        val doc = msg.document
+                            ?: throw IllegalStateException("Telegram no devolvió el file_id de la parte $partIndex.")
+
+                        if (partIndex == 1) {
+                            firstMessageId = msg.messageId
+                            firstThumbFileId = doc.thumbnail?.fileId
+                            if (!firstThumbFileId.isNullOrBlank()) {
+                                mediaDao.updateTelegramThumbFileId(item.id, firstThumbFileId!!)
+                            }
+                        }
+
+                        val chunkEntity = TelegramChunkEntity(
+                            mediaId = item.id,
+                            partIndex = partIndex,
+                            totalParts = totalParts,
+                            fileId = doc.fileId,
+                            messageId = msg.messageId,
+                            sizeBytes = partSize,
+                            partSha256 = partSha256
                         )
+                        chunkDao.upsert(chunkEntity)
+                        uploadedChunks.add(chunkEntity)
+                        onProgress(partIndex.toFloat() / totalParts.toFloat())
+                        if (partIndex < totalParts) {
+                            delay(3_200L)
+                        }
                     }
-                    val doc = msg.document
-                        ?: throw IllegalStateException("Telegram no devolvió el file_id de la parte ${spec.partIndex}.")
-                    if (spec.partIndex == 1) {
-                        firstMessageId = msg.messageId
-                        firstThumbFileId = doc.thumbnail?.fileId
-                    }
-                    val chunkEntity = TelegramChunkEntity(
-                        mediaId = item.id,
-                        partIndex = spec.partIndex,
-                        totalParts = spec.totalParts,
-                        fileId = doc.fileId,
-                        messageId = msg.messageId,
-                        sizeBytes = spec.sizeBytes,
-                        partSha256 = spec.sha256
-                    )
-                    // Persist each uploaded part immediately so interruptions resume right on the next part
-                    chunkDao.upsert(chunkEntity)
-                    uploadedChunks.add(chunkEntity)
-                    spec.file.delete()
-                    onProgress((idx + 1).toFloat() / specs.size.toFloat())
-                    if (idx < specs.lastIndex) {
-                        delay(3_200L) // Respect Telegram channel/group rate pacing
-                    }
-                }
+                } ?: throw IllegalStateException("No se pudo leer el archivo local para dividirlo.")
 
                 item.copy(
                     sha256 = computedSha,
@@ -254,6 +290,7 @@ class MediaTransferEngine(
                     isChunked = true,
                     chunkCount = uploadedChunks.size,
                     localThumbPath = thumbFile?.absolutePath ?: item.localThumbPath,
+                    localHdPreviewPath = hdPreviewFile?.absolutePath ?: item.localHdPreviewPath,
                     metadataJson = metadataJson,
                     lastError = null,
                     verifiedAt = System.currentTimeMillis()
@@ -268,28 +305,35 @@ class MediaTransferEngine(
     }
 
     /**
-     * Downloads a lightweight Telegram thumbnail (~15-40 KB) to local cache for cloud-only grid previews.
+     * Downloads a lightweight Telegram thumbnail (~15-40 KB) to persistent noBackupFilesDir storage.
      */
     suspend fun ensureCloudThumbnail(item: MediaItemEntity): File? = withContext(Dispatchers.IO) {
         val existingPath = item.localThumbPath?.let(::File)
-        if (existingPath != null && existingPath.exists() && existingPath.length() > 0L) {
+        if (existingPath != null && existingPath.isFile && existingPath.length() > 0L) {
+            previewStorage.touch(existingPath)
             return@withContext existingPath
         }
+        val deterministic = previewStorage.thumbFileFor(item.id)
+        if (deterministic.isFile && deterministic.length() > 0L) {
+            previewStorage.touch(deterministic)
+            mediaDao.updateLocalThumbPath(item.id, deterministic.absolutePath)
+            return@withContext deterministic
+        }
         val thumbFileId = item.telegramThumbFileId ?: return@withContext null
-        val cfg = configStore.config.value
+        val cfg = configStore.awaitSecretsLoaded()
         if (!cfg.isConfigured) return@withContext null
 
-        val dest = thumbnailGenerator.getCachedThumbFile(item.id)
         return@withContext runCatching {
-            api.downloadFile(cfg.botToken, thumbFileId, dest)
-            mediaDao.updateLocalThumbPath(item.id, dest.absolutePath)
-            dest
+            api.downloadFile(cfg.botToken, thumbFileId, deterministic)
+            mediaDao.updateLocalThumbPath(item.id, deterministic.absolutePath)
+            deterministic
         }.getOrNull()
     }
 
     /**
      * Downloads (and transparently reassembles if >20 MB) a cloud item either to local preview cache
-     * or straight into the device's Gallery (MediaStore).
+     * (enforcing 500 MB LRU cap) or straight into the device's Gallery (MediaStore), deleting the
+     * duplicate temp download after saving to the gallery.
      */
     suspend fun downloadMediaItem(
         item: MediaItemEntity,
@@ -297,24 +341,28 @@ class MediaTransferEngine(
         onProgress: suspend (Float) -> Unit = {},
         onStatusMessage: suspend (String) -> Unit = {}
     ): File = withContext(Dispatchers.IO) {
-        val cfg = configStore.config.value
+        val cfg = configStore.awaitSecretsLoaded()
         require(cfg.isConfigured) { "Configura tu bot y canal de Telegram primero." }
 
         val cached = item.cachedCloudPath?.let(::File)
-        val readyFile = if (cached != null && cached.exists() && cached.length() > 0L) {
+        val progressScope = this
+        val readyFile = if (cached != null && cached.isFile && cached.length() > 0L) {
+            previewStorage.touch(cached)
             onProgress(1f)
             cached
         } else {
             val prevState = item.syncState
             mediaDao.updateSyncState(item.id, SyncState.DOWNLOADING, null)
             try {
-                val targetFile = File(previewCacheDir, "${item.id}_${sanitizeFileName(item.fileName)}")
+                val targetFile = previewStorage.cloudCacheFileFor(item.id, item.fileName)
                 if (!item.isChunked) {
                     val fileId = item.telegramFileId
                         ?: throw IllegalStateException("Este archivo no tiene identificador de Telegram.")
                     onStatusMessage("Descargando ${item.fileName} desde Telegram…")
-                    api.downloadFile(cfg.botToken, fileId, targetFile) { p ->
-                        // Best-effort sync callback
+                    executeWithRateLimitRetry(onStatusMessage) {
+                        api.downloadFile(cfg.botToken, fileId, targetFile) { p ->
+                            progressScope.launch { onProgress(p) }
+                        }
                     }
                     onProgress(1f)
                 } else {
@@ -326,8 +374,14 @@ class MediaTransferEngine(
                         for ((idx, chunk) in chunks.withIndex()) {
                             onStatusMessage("Descargando parte ${chunk.partIndex}/${chunk.totalParts}…")
                             val partDest = File(partWork, "part_${chunk.partIndex}.bin")
+                            val base = idx.toFloat() / chunks.size.toFloat()
+                            val weight = 0.92f / chunks.size.toFloat()
                             executeWithRateLimitRetry(onStatusMessage) {
-                                api.downloadFile(cfg.botToken, chunk.fileId, partDest)
+                                api.downloadFile(cfg.botToken, chunk.fileId, partDest) { p ->
+                                    progressScope.launch {
+                                        onProgress((base + p * weight).coerceIn(0f, 0.92f))
+                                    }
+                                }
                             }
                             partFiles.add(partDest)
                             onProgress(((idx + 1).toFloat() / chunks.size.toFloat()) * 0.92f)
@@ -343,6 +397,11 @@ class MediaTransferEngine(
                         partWork.deleteRecursively()
                     }
                 }
+                previewStorage.touch(targetFile)
+                previewStorage.evictLruIfNeeded(
+                    previewStorage.cloudCacheDir,
+                    PreviewStorageManager.DEFAULT_CLOUD_CACHE_CAP_BYTES
+                )
                 mediaDao.updateCachedCloudPath(item.id, targetFile.absolutePath)
                 mediaDao.updateSyncState(
                     item.id,
@@ -350,6 +409,9 @@ class MediaTransferEngine(
                     null
                 )
                 targetFile
+            } catch (ce: CancellationException) {
+                mediaDao.updateSyncState(item.id, prevState, null)
+                throw ce
             } catch (t: Throwable) {
                 mediaDao.updateSyncState(item.id, prevState, t.localizedMessage)
                 throw t
@@ -362,14 +424,18 @@ class MediaTransferEngine(
                 sourceFile = readyFile,
                 fileName = item.fileName,
                 mimeType = item.mimeType,
-                mediaType = item.mediaType
+                mediaType = item.mediaType,
+                dateTakenMillis = item.dateTaken,
+                bucketName = item.bucketName
             )
             if (savedUri != null) {
+                // Remove duplicate temporary copy in cloudCacheDir after restoring into MediaStore
+                runCatching { readyFile.delete() }
                 mediaDao.upsert(
                     item.copy(
                         localUri = savedUri.toString(),
                         syncState = SyncState.BACKED_UP,
-                        cachedCloudPath = readyFile.absolutePath
+                        cachedCloudPath = null
                     )
                 )
             }
@@ -386,7 +452,7 @@ class MediaTransferEngine(
         items: List<MediaItemEntity>,
         scope: TrashDeletionScope
     ): Int = withContext(Dispatchers.IO) {
-        val cfg = configStore.config.value
+        val cfg = configStore.awaitSecretsLoaded()
         var processed = 0
 
         for (item in items) {
@@ -405,7 +471,15 @@ class MediaTransferEngine(
             }
 
             if (scope == TrashDeletionScope.DEVICE_ONLY || scope == TrashDeletionScope.BOTH) {
-                item.cachedCloudPath?.let { File(it).delete() }
+                item.cachedCloudPath?.let { runCatching { File(it).delete() } }
+                if (scope == TrashDeletionScope.BOTH) {
+                    item.localThumbPath?.let { runCatching { File(it).delete() } }
+                    item.localHdPreviewPath?.let { runCatching { File(it).delete() } }
+                }
+                // Attempt direct MediaStore deletion for Android 8-9 or owned files
+                if (item.hasLocalCopy) {
+                    runCatching { scanner.deleteLocalLegacy(listOf(item)) }
+                }
             }
 
             when (scope) {
@@ -415,6 +489,7 @@ class MediaTransferEngine(
                             item.copy(
                                 localUri = null,
                                 mediaStoreId = null,
+                                cachedCloudPath = null,
                                 syncState = SyncState.CLOUD_ONLY,
                                 isTrashed = false,
                                 trashedAt = null
@@ -452,18 +527,13 @@ class MediaTransferEngine(
         processed
     }
 
-    fun clearPreviewCache(): Long {
-        var freed = 0L
-        previewCacheDir.listFiles()?.forEach { file ->
-            freed += file.length()
-            file.delete()
-        }
-        return freed
-    }
+    fun clearPreviewCache(): Long = previewStorage.clearCloudCache()
 
-    fun previewCacheSizeBytes(): Long {
-        return previewCacheDir.listFiles()?.sumOf { it.length() } ?: 0L
-    }
+    fun clearHdPreviews(): Long = previewStorage.clearHdPreviews()
+
+    fun previewCacheSizeBytes(): Long = previewStorage.dirSizeBytes(previewStorage.cloudCacheDir)
+
+    fun hdPreviewsSizeBytes(): Long = previewStorage.dirSizeBytes(previewStorage.hdPreviewsDir)
 
     private suspend fun <T> executeWithRateLimitRetry(
         onStatusMessage: suspend (String) -> Unit,
@@ -476,7 +546,11 @@ class MediaTransferEngine(
                 return block()
             } catch (ex: TelegramApiException) {
                 if (ex.errorCode == 429 && attempt < maxRetries) {
-                    val waitSec = (ex.retryAfterSeconds ?: 15).coerceIn(2, 90)
+                    val waitSec = (ex.retryAfterSeconds ?: 15).coerceIn(2, 600)
+                    // If Telegram requests > 60s wait, let WorkManager handle backoff cleanly instead of holding a thread
+                    if (waitSec > 60) {
+                        throw ex
+                    }
                     for (remaining in waitSec downTo 1) {
                         onStatusMessage("Pausa breve para respetar el límite de Telegram: reanudando en ${remaining} s…")
                         delay(1_000L)

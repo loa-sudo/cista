@@ -9,9 +9,10 @@ import com.cista.app.data.local.BatchSortOrder
 
 /**
  * Scheduled automatic background backup worker.
+ * - Awaits encrypted Telegram credentials off the Main Thread.
+ * - Never competes with active manual full-album sessions.
  * - Respects user-configured time window (including overnight windows like 23:00–06:00).
- * - Resumes any interrupted/paused automatic batch from its exact remaining file/chunk first.
- * - Restricts uploads to selected folders (e.g. WhatsApp Images, Camera) when configured.
+ * - Resumes paused automatic batches first from exact remaining file/chunk.
  */
 class AutoBackupWorker(
     appContext: Context,
@@ -20,7 +21,7 @@ class AutoBackupWorker(
 
     override suspend fun doWork(): Result {
         val container = (applicationContext as CistaApp).container
-        val cfg = container.configStore.config.value
+        val cfg = container.configStore.awaitSecretsLoaded()
         if (!cfg.isConfigured || !cfg.autoBackupWifiEnabled) {
             return Result.success()
         }
@@ -30,9 +31,10 @@ class AutoBackupWorker(
         }
 
         val batchDao = container.database.batchDao()
+        val sessionDao = container.database.batchSessionDao()
 
-        // If a batch is already running, let it continue without spawning a duplicate
-        if (batchDao.getLatestRunningJob() != null) {
+        // Avoid competing with an active transfer session or running batch
+        if (sessionDao.getLatestRunningSession() != null || batchDao.getLatestRunningJob() != null) {
             return Result.success()
         }
 
@@ -43,7 +45,6 @@ class AutoBackupWorker(
             return Result.success()
         }
 
-        // Otherwise scan device gallery and enqueue a fresh scheduled batch for selected folders
         container.scanner.syncDeviceGallery()
         val allActive = container.database.mediaDao().getAllActive()
         val criteria = BatchSelectionCriteria(
@@ -65,7 +66,8 @@ class AutoBackupWorker(
                 title = "Respaldo automático ($folderTag)",
                 criteria = criteria,
                 planned = planned,
-                isAutoScheduled = true
+                isAutoScheduled = true,
+                chargingOnly = cfg.autoBackupChargingOnly
             )
         }
         return Result.success()

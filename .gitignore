@@ -12,3 +12,15 @@ app/build
 *.aab
 *.jks
 *.keystore
+
+# Agent teamwork metadata & Kotlin build session state
+.agents/
+.kotlin/
+
+# Signing configuration & temporary signing artifacts (NEVER commit)
+keystore.properties
+*.p12
+*.pfx
+*.pem
+*.idsig
+

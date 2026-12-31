@@ -4,7 +4,6 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,14 +18,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.Forum
-import androidx.compose.material.icons.filled.Radar
-import androidx.compose.material.icons.filled.Restore
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -44,7 +43,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,14 +50,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.cista.app.R
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cista.app.core.HumanError
+import com.cista.app.data.telegram.ConnectionCheckResult
 import com.cista.app.data.telegram.DetectedChat
 import com.cista.app.ui.CistaViewModel
-import com.cista.app.ui.theme.StatusBackedUp
+import com.cista.app.ui.components.CistaDragonflyMark
+import com.cista.app.ui.theme.CistaThemeDefaults
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -68,7 +67,7 @@ fun OnboardingScreen(
     allowSkip: Boolean,
     onFinished: () -> Unit
 ) {
-    val state by viewModel.onboarding.collectAsState()
+    val state by viewModel.onboarding.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     Scaffold(
@@ -78,7 +77,7 @@ fun OnboardingScreen(
                 navigationIcon = {
                     if (state.step > 1) {
                         IconButton(onClick = { viewModel.goToOnboardingStep(state.step - 1) }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Anterior")
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Anterior")
                         }
                     }
                 },
@@ -171,9 +170,8 @@ private fun Step1BotToken(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Image(
-            painter = painterResource(id = R.drawable.ic_cista_dragonfly),
-            contentDescription = "Logo libélula de Cista.",
+        CistaDragonflyMark(
+            tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(48.dp)
         )
         Text(
@@ -188,7 +186,7 @@ private fun Step1BotToken(
     )
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         shape = RoundedCornerShape(16.dp)
     ) {
         Column(
@@ -201,7 +199,7 @@ private fun Step1BotToken(
             Text("3. Copia el código largo (token) que te entrega y pégalo abajo.", style = MaterialTheme.typography.bodyMedium)
             Spacer(modifier = Modifier.height(4.dp))
             OutlinedButton(onClick = onOpenBotFather) {
-                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Abrir @BotFather en Telegram")
             }
@@ -220,10 +218,16 @@ private fun Step1BotToken(
     Button(
         onClick = onValidate,
         enabled = !isValidating && token.isNotBlank(),
-        modifier = Modifier.fillMaxWidth().height(50.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(50.dp)
     ) {
         if (isValidating) {
-            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.onPrimary
+            )
             Spacer(modifier = Modifier.width(10.dp))
             Text("Validando bot…")
         } else {
@@ -247,7 +251,7 @@ private fun Step2LinkChannel(
     var manualTopicText by remember { mutableStateOf("") }
 
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = StatusBackedUp)
+        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = CistaThemeDefaults.colors.statusBackedUpFg)
         Text("Bot conectado: @$botUsername", fontWeight = FontWeight.SemiBold)
     }
 
@@ -257,7 +261,7 @@ private fun Step2LinkChannel(
     )
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         shape = RoundedCornerShape(16.dp)
     ) {
         Column(
@@ -274,14 +278,20 @@ private fun Step2LinkChannel(
     Button(
         onClick = onDetect,
         enabled = !isDetecting,
-        modifier = Modifier.fillMaxWidth().height(50.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(50.dp)
     ) {
         if (isDetecting) {
-            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.onPrimary
+            )
             Spacer(modifier = Modifier.width(10.dp))
             Text("Buscando tu canal o grupo…")
         } else {
-            Icon(Icons.Default.Radar, contentDescription = null)
+            Icon(Icons.Rounded.Radar, contentDescription = null)
             Spacer(modifier = Modifier.width(8.dp))
             Text("Detectar automáticamente")
         }
@@ -335,14 +345,14 @@ private fun DetectedChatCard(
 
     Card(
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Default.Forum, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Icon(Icons.Rounded.Forum, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Column(modifier = Modifier.weight(1f)) {
                     Text(chat.title, fontWeight = FontWeight.SemiBold)
                     val typeLabel = when {
@@ -355,11 +365,22 @@ private fun DetectedChatCard(
             }
 
             if (chat.pinnedIndexDocument != null) {
-                Text(
-                    "✨ Encontramos un respaldo previo de Cista. aquí (se podrá restaurar en el paso siguiente).",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = StatusBackedUp
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.Restore,
+                        contentDescription = null,
+                        tint = CistaThemeDefaults.colors.statusBackedUpFg,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        "Encontramos un respaldo previo de Cista. aquí (se podrá restaurar en el paso siguiente).",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = CistaThemeDefaults.colors.statusBackedUpFg
+                    )
+                }
             }
 
             if (chat.isForum && chat.detectedTopics.isNotEmpty()) {
@@ -403,7 +424,7 @@ private fun Step3VerifyAndRestore(
     topicName: String?,
     isTesting: Boolean,
     isRestoring: Boolean,
-    connectionResult: com.cista.app.data.telegram.ConnectionCheckResult?,
+    connectionResult: ConnectionCheckResult?,
     onTestConnection: () -> Unit,
     onRestoreBackup: () -> Unit,
     onSkipRestore: () -> Unit
@@ -422,21 +443,27 @@ private fun Step3VerifyAndRestore(
         Button(
             onClick = onTestConnection,
             enabled = !isTesting,
-            modifier = Modifier.fillMaxWidth().height(52.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
         ) {
             if (isTesting) {
-                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onPrimary
+                )
                 Spacer(modifier = Modifier.width(10.dp))
                 Text("Probando conexión…")
             } else {
-                Icon(Icons.Default.CloudDone, contentDescription = null)
+                Icon(Icons.Rounded.CloudDone, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Probar conexión y finalizar")
             }
         }
     } else {
         Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
             shape = RoundedCornerShape(16.dp)
         ) {
             Column(
@@ -444,8 +471,8 @@ private fun Step3VerifyAndRestore(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = StatusBackedUp)
-                    Text("¡Conexión verificada!", fontWeight = FontWeight.Bold)
+                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = CistaThemeDefaults.colors.statusBackedUpFg)
+                    Text("Conexión verificada", fontWeight = FontWeight.Bold)
                 }
                 Text("• Publicar fotos y videos: ${if (connectionResult.canPost) "Listo" else "Revisar permisos"}")
                 Text("• Fijar índice automático: ${if (connectionResult.canPin) "Listo" else "Recomendado activar"}")
@@ -462,7 +489,7 @@ private fun Step3VerifyAndRestore(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("¡Encontramos un respaldo anterior!", fontWeight = FontWeight.Bold)
+                    Text("Encontramos un respaldo anterior", fontWeight = FontWeight.Bold)
                     Text(
                         "Este canal ya contiene un índice de Cista. Puedes recuperar todo tu catálogo de fotos y álbumes ahora mismo.",
                         style = MaterialTheme.typography.bodyMedium
@@ -473,11 +500,15 @@ private fun Step3VerifyAndRestore(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         if (isRestoring) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Restaurando catálogo…")
                         } else {
-                            Icon(Icons.Default.Restore, contentDescription = null)
+                            Icon(Icons.Rounded.Restore, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Restaurar respaldo existente")
                         }
@@ -494,7 +525,7 @@ private fun Step3VerifyAndRestore(
 @Composable
 fun HumanErrorCard(error: HumanError) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.12f)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
         shape = RoundedCornerShape(14.dp)
     ) {
@@ -502,14 +533,14 @@ fun HumanErrorCard(error: HumanError) {
             modifier = Modifier.padding(14.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+            Icon(Icons.Rounded.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer)
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(error.title, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
-                Text(error.message, style = MaterialTheme.typography.bodyMedium)
+                Text(error.title, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onErrorContainer)
+                Text(error.message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onErrorContainer)
                 Text(
                     "Sugerencia: ${error.suggestion}",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f)
                 )
             }
         }

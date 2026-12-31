@@ -1,5 +1,6 @@
 package com.cista.app.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -62,6 +63,14 @@ enum class BatchStatus {
     CANCELLED
 }
 
+enum class BatchSessionStatus {
+    RUNNING,
+    PAUSED,
+    COMPLETED,
+    PARTIAL_FAILED,
+    CANCELLED
+}
+
 @Entity(
     tableName = "media_items",
     indices = [
@@ -72,7 +81,12 @@ enum class BatchStatus {
         Index(value = ["dateTaken"]),
         Index(value = ["isTrashed"]),
         Index(value = ["dsiMark"]),
-        Index(value = ["dominantColor"])
+        Index(value = ["dominantColor"]),
+        Index(value = ["isTrashed", "dateTaken"], name = "index_media_items_isTrashed_dateTaken"),
+        Index(
+            value = ["isTrashed", "bucketName", "dateTaken"],
+            name = "index_media_items_isTrashed_bucketName_dateTaken"
+        )
     ]
 )
 data class MediaItemEntity(
@@ -110,7 +124,8 @@ data class MediaItemEntity(
     val tagsCsv: String = "",
     val metadataJson: String? = null,
     val lastError: String? = null,
-    val verifiedAt: Long? = null
+    val verifiedAt: Long? = null,
+    val localHdPreviewPath: String? = null
 ) {
     val hasLocalCopy: Boolean
         get() = !localUri.isNullOrBlank()
@@ -173,7 +188,37 @@ data class AlbumMediaCrossRef(
     val mediaId: String
 )
 
-@Entity(tableName = "batch_jobs")
+@Entity(
+    tableName = "batch_sessions",
+    indices = [
+        Index(value = ["status", "updatedAt"], name = "index_batch_sessions_status_updatedAt")
+    ]
+)
+data class BatchSessionEntity(
+    @PrimaryKey
+    val id: String,
+    val title: String,
+    val direction: BatchDirection,
+    val status: BatchSessionStatus,
+    val totalBatches: Int,
+    val completedBatches: Int = 0,
+    val totalItems: Int,
+    val completedItems: Int = 0,
+    val failedItems: Int = 0,
+    val totalBytes: Long,
+    val transferredBytes: Long = 0L,
+    val wifiOnly: Boolean = true,
+    val chargingOnly: Boolean = false,
+    val createdAt: Long,
+    val updatedAt: Long
+)
+
+@Entity(
+    tableName = "batch_jobs",
+    indices = [
+        Index(value = ["sessionId", "batchIndex"], name = "index_batch_jobs_sessionId_batchIndex")
+    ]
+)
 data class BatchJobEntity(
     @PrimaryKey
     val id: String,
@@ -194,7 +239,14 @@ data class BatchJobEntity(
     val statusMessage: String? = null,
     val isAutoScheduled: Boolean = false,
     val createdAt: Long,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val sessionId: String? = null,
+    @ColumnInfo(defaultValue = "1")
+    val batchIndex: Int = 1,
+    @ColumnInfo(defaultValue = "1")
+    val totalBatchesInSession: Int = 1,
+    @ColumnInfo(defaultValue = "0")
+    val chargingOnly: Boolean = false
 )
 
 @Entity(

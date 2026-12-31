@@ -1,16 +1,21 @@
 package com.cista.app.ui
 
 import android.app.PendingIntent
+import android.net.Uri
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.cista.app.core.AppContainer
+import com.cista.app.core.Formatters
 import com.cista.app.core.HumanError
 import com.cista.app.core.HumanErrorMapper
 import com.cista.app.data.local.AlbumMediaCrossRef
+import com.cista.app.data.local.AlbumViewMode
 import com.cista.app.data.local.AppearanceMode
 import com.cista.app.data.local.BatchDirection
 import com.cista.app.data.local.BatchJobEntity
+import com.cista.app.data.local.BatchSessionEntity
 import com.cista.app.data.local.BatchSortOrder
 import com.cista.app.data.local.CistaThemePreset
 import com.cista.app.data.local.DeviceAlbumSummary
@@ -18,13 +23,16 @@ import com.cista.app.data.local.DominantColorBucket
 import com.cista.app.data.local.DsiMark
 import com.cista.app.data.local.MediaItemEntity
 import com.cista.app.data.local.MediaType
-import com.cista.app.data.local.SyncState
 import com.cista.app.data.local.TelegramConfig
 import com.cista.app.data.local.VirtualAlbumEntity
+import com.cista.app.data.local.VirtualAlbumSummary
+import com.cista.app.data.media.LegacyDeleteResult
 import com.cista.app.data.media.VisualAnalysisProgress
 import com.cista.app.data.telegram.ConnectionCheckResult
 import com.cista.app.data.telegram.DetectedChat
 import com.cista.app.data.telegram.RestoreSummary
+import com.cista.app.domain.AlbumStripBuilder
+import com.cista.app.domain.AlbumStripSlot
 import com.cista.app.domain.TrashDeletionScope
 import com.cista.app.domain.batch.BatchPlanner
 import com.cista.app.domain.batch.BatchSelectionCriteria
@@ -33,15 +41,24 @@ import com.cista.app.domain.search.AdvancedSearchFilters
 import com.cista.app.domain.search.DateFilterPreset
 import com.cista.app.domain.search.SizeFilterPreset
 import com.cista.app.domain.search.VisualSearchEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.UUID
 
 enum class MainNavTab {
@@ -55,14 +72,15 @@ enum class QuickGalleryChip(val label: String) {
     ALL("Todos"),
     PHOTOS("Fotos"),
     VIDEOS("Videos"),
-    LOCAL_ONLY("Solo teléfono"),
+    LOCAL_ONLY("Teléfono"),
     IN_CLOUD("Respaldados"),
     CLOUD_ONLY("Solo nube"),
-    HEART("❤️ Corazón"),
-    CLOVER("🍀 Trébol"),
-    STAR("⭐ Estrella")
+    HEART("Corazón"),
+    CLOVER("Trébol"),
+    STAR("Estrella")
 }
 
+@Immutable
 data class StorageStats(
     val phoneBytes: Long = 0L,
     val phoneCount: Int = 0,
@@ -72,6 +90,30 @@ data class StorageStats(
     val freeableCount: Int = 0
 )
 
+@Immutable
+data class GallerySection(
+    val header: String,
+    val dateKey: Long,
+    val items: List<MediaItemEntity>
+)
+
+@Immutable
+sealed interface ActiveAlbumScope {
+    data object None : ActiveAlbumScope
+
+    data class DeviceFolder(val bucketName: String) : ActiveAlbumScope
+
+    data class VirtualAlbum(val albumId: String, val name: String) : ActiveAlbumScope
+
+    val title: String
+        get() = when (this) {
+            None -> ""
+            is DeviceFolder -> bucketName
+            is VirtualAlbum -> name
+        }
+}
+
+@Immutable
 data class OnboardingUiState(
     val step: Int = 1,
     val tokenInput: String = "",
@@ -92,6 +134,7 @@ data class OnboardingUiState(
     val error: HumanError? = null
 )
 
+@Immutable
 data class ViewerTransferState(
     val isLoading: Boolean = false,
     val progress: Float = 0f,
@@ -99,11 +142,23 @@ data class ViewerTransferState(
     val error: HumanError? = null
 )
 
+@Immutable
+data class AlbumBackupTarget(
+    val title: String,
+    val bucketName: String? = null,
+    val virtualAlbumId: String? = null,
+    val pendingItems: List<MediaItemEntity>,
+    val totalPendingBytes: Long,
+    val estimatedBatches: Int
+)
+
+@OptIn(FlowPreview::class)
 class CistaViewModel(private val container: AppContainer) : ViewModel() {
 
     private val mediaDao = container.database.mediaDao()
     private val albumDao = container.database.albumDao()
     private val batchDao = container.database.batchDao()
+    private val batchSessionDao = container.database.batchSessionDao()
 
     val config: StateFlow<TelegramConfig> = container.configStore.config
     val allMedia: StateFlow<List<MediaItemEntity>> = mediaDao.observeActiveMedia()
@@ -114,11 +169,17 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val virtualAlbums: StateFlow<List<VirtualAlbumEntity>> = albumDao.observeAlbums()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val virtualAlbumSummaries: StateFlow<List<VirtualAlbumSummary>> = albumDao.observeVirtualAlbumSummaries()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val albumLinks: StateFlow<List<AlbumMediaCrossRef>> = albumDao.observeAllLinks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val batchJobs: StateFlow<List<BatchJobEntity>> = batchDao.observeJobs()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val activeBatchJob: StateFlow<BatchJobEntity?> = batchDao.observeActiveJob()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    val allSessions: StateFlow<List<BatchSessionEntity>> = batchSessionDao.observeAllSessions()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val activeSession: StateFlow<BatchSessionEntity?> = batchSessionDao.observeActiveSession()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     val freeableMedia: StateFlow<List<MediaItemEntity>> = mediaDao.observeFreeableLocalMedia()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -134,11 +195,18 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
     private val _viewerMediaId = MutableStateFlow<String?>(null)
     val viewerMediaId: StateFlow<String?> = _viewerMediaId.asStateFlow()
 
+    private val _viewerUsesAlbumScope = MutableStateFlow(false)
+    val viewerUsesAlbumScope: StateFlow<Boolean> = _viewerUsesAlbumScope.asStateFlow()
+
     private val _isUnlocked = MutableStateFlow(!container.configStore.config.value.biometricLockEnabled)
     val isUnlocked: StateFlow<Boolean> = _isUnlocked.asStateFlow()
 
+    private val _activeAlbumScope = MutableStateFlow<ActiveAlbumScope>(ActiveAlbumScope.None)
+    val activeAlbumScope: StateFlow<ActiveAlbumScope> = _activeAlbumScope.asStateFlow()
+
     var savedGalleryScrollIndex: Int = 0
     var savedGalleryScrollOffset: Int = 0
+    private var hasScannedOnce: Boolean = false
 
     // --- Search, Filters & Selection ---
     private val _quickChip = MutableStateFlow(QuickGalleryChip.ALL)
@@ -147,14 +215,11 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
     private val _advancedFilters = MutableStateFlow(AdvancedSearchFilters())
     val advancedFilters: StateFlow<AdvancedSearchFilters> = _advancedFilters.asStateFlow()
 
+    private val _searchQueryInput = MutableStateFlow("")
+    val searchQueryInput: StateFlow<String> = _searchQueryInput.asStateFlow()
+
     private val _showSearchBar = MutableStateFlow(false)
     val showSearchBar: StateFlow<Boolean> = _showSearchBar.asStateFlow()
-
-    private val _activeBucketFilter = MutableStateFlow<String?>(null)
-    val activeBucketFilter: StateFlow<String?> = _activeBucketFilter.asStateFlow()
-
-    private val _activeVirtualAlbumId = MutableStateFlow<String?>(null)
-    val activeVirtualAlbumId: StateFlow<String?> = _activeVirtualAlbumId.asStateFlow()
 
     private val _selectedIds = MutableStateFlow<Set<String>>(emptySet())
     val selectedIds: StateFlow<Set<String>> = _selectedIds.asStateFlow()
@@ -168,8 +233,30 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
     private val _onboarding = MutableStateFlow(OnboardingUiState())
     val onboarding: StateFlow<OnboardingUiState> = _onboarding.asStateFlow()
 
-    private val _viewerTransfer = MutableStateFlow(ViewerTransferState())
-    val viewerTransfer: StateFlow<ViewerTransferState> = _viewerTransfer.asStateFlow()
+    private val _viewerTransferByMediaId = MutableStateFlow<Map<String, ViewerTransferState>>(emptyMap())
+    val viewerTransferByMediaId: StateFlow<Map<String, ViewerTransferState>> = _viewerTransferByMediaId.asStateFlow()
+
+    // VM-scoped pending items across Activity recreation during Android 11+ delete dialog
+    private val _pendingFreeSpaceItems = MutableStateFlow<List<MediaItemEntity>>(emptyList())
+    val pendingFreeSpaceItems: StateFlow<List<MediaItemEntity>> = _pendingFreeSpaceItems.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            _searchQueryInput
+                .debounce(180)
+                .distinctUntilChanged()
+                .collect { q ->
+                    if (_advancedFilters.value.query != q) {
+                        _advancedFilters.value = _advancedFilters.value.copy(query = q)
+                    }
+                }
+        }
+    }
+
+    val mediaByIdMap: StateFlow<Map<String, MediaItemEntity>> = allMedia
+        .map { list -> list.associateBy { it.id } }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     val availableFormats: StateFlow<List<String>> = allMedia
         .map { list ->
@@ -178,48 +265,47 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
                 .distinct()
                 .sorted()
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val analyzedCount: StateFlow<Int> = allMedia
         .map { list -> list.count { it.analyzedAt != null } }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     val storageStats: StateFlow<StorageStats> = combine(allMedia, freeableMedia) { all, freeable ->
-        val onPhone = all.filter { it.hasLocalCopy }
-        val inCloud = all.filter { it.isInCloud }
+        var phoneBytes = 0L
+        var phoneCount = 0
+        var telegramBytes = 0L
+        var telegramCount = 0
+        for (item in all) {
+            if (item.hasLocalCopy) {
+                phoneBytes += item.sizeBytes
+                phoneCount++
+            }
+            if (item.isInCloud) {
+                telegramBytes += item.sizeBytes
+                telegramCount++
+            }
+        }
         StorageStats(
-            phoneBytes = onPhone.sumOf { it.sizeBytes },
-            phoneCount = onPhone.size,
-            telegramBytes = inCloud.sumOf { it.sizeBytes },
-            telegramCount = inCloud.size,
+            phoneBytes = phoneBytes,
+            phoneCount = phoneCount,
+            telegramBytes = telegramBytes,
+            telegramCount = telegramCount,
             freeableBytes = freeable.sumOf { it.sizeBytes },
             freeableCount = freeable.size
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StorageStats())
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StorageStats())
 
     val filteredMedia: StateFlow<List<MediaItemEntity>> = combine(
         allMedia,
         quickChip,
-        advancedFilters,
-        activeBucketFilter,
-        activeVirtualAlbumId,
-        albumLinks
-    ) { values ->
-        @Suppress("UNCHECKED_CAST")
-        val items = values[0] as List<MediaItemEntity>
-        val chip = values[1] as QuickGalleryChip
-        val adv = values[2] as AdvancedSearchFilters
-        val bucket = values[3] as String?
-        val vAlbumId = values[4] as String?
-        @Suppress("UNCHECKED_CAST")
-        val links = values[5] as List<AlbumMediaCrossRef>
-
-        val allowedByVirtualAlbum = vAlbumId?.let { id ->
-            links.filter { it.albumId == id }.map { it.mediaId }.toSet()
-        }
-
+        advancedFilters
+    ) { items, chip, adv ->
         val combined = adv.copy(
-            bucketName = bucket ?: adv.bucketName,
             mediaType = when (chip) {
                 QuickGalleryChip.PHOTOS -> MediaType.PHOTO
                 QuickGalleryChip.VIDEOS -> MediaType.VIDEO
@@ -235,13 +321,60 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
                 else -> adv.dsiMark
             }
         )
+        VisualSearchEngine.filter(items = items, filters = combined)
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-        VisualSearchEngine.filter(
-            items = items,
-            filters = combined,
-            allowedVirtualAlbumMediaIds = allowedByVirtualAlbum
-        )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val gallerySections: StateFlow<List<GallerySection>> = filteredMedia
+        .map { items ->
+            if (items.isEmpty()) return@map emptyList()
+            val zone = ZoneId.systemDefault()
+            val today = LocalDate.now(zone)
+            val grouped = linkedMapOf<LocalDate, MutableList<MediaItemEntity>>()
+            for (item in items) {
+                val date = Instant.ofEpochMilli(item.dateTaken).atZone(zone).toLocalDate()
+                grouped.getOrPut(date) { mutableListOf() }.add(item)
+            }
+            grouped.map { (date, list) ->
+                GallerySection(
+                    header = Formatters.formatDateSectionHeader(
+                        epochMillis = list.first().dateTaken,
+                        now = today,
+                        zoneId = zone
+                    ),
+                    dateKey = date.toEpochDay(),
+                    items = list
+                )
+            }
+        }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val albumDetailItems: StateFlow<List<MediaItemEntity>> = combine(
+        allMedia,
+        activeAlbumScope,
+        albumLinks
+    ) { items, scope, links ->
+        when (scope) {
+            ActiveAlbumScope.None -> emptyList()
+            is ActiveAlbumScope.DeviceFolder -> items.filter { it.bucketName == scope.bucketName }
+            is ActiveAlbumScope.VirtualAlbum -> {
+                val allowed = links.asSequence()
+                    .filter { it.albumId == scope.albumId }
+                    .map { it.mediaId }
+                    .toHashSet()
+                items.filter { it.id in allowed }
+            }
+        }
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val albumStripSlots: StateFlow<List<AlbumStripSlot>> = albumDetailItems
+        .map { items -> AlbumStripBuilder.build(items) }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // --- Navigation helpers ---
 
@@ -249,12 +382,27 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
         _currentTab.value = tab
     }
 
-    fun openViewer(mediaId: String) {
+    fun openViewer(mediaId: String, fromAlbumScope: Boolean = false) {
+        _viewerUsesAlbumScope.value = fromAlbumScope
         _viewerMediaId.value = mediaId
     }
 
     fun closeViewer() {
         _viewerMediaId.value = null
+    }
+
+    fun openDeviceAlbum(bucketName: String) {
+        _activeAlbumScope.value = ActiveAlbumScope.DeviceFolder(bucketName)
+        _currentTab.value = MainNavTab.ALBUMS
+    }
+
+    fun openVirtualAlbum(albumId: String, name: String) {
+        _activeAlbumScope.value = ActiveAlbumScope.VirtualAlbum(albumId, name)
+        _currentTab.value = MainNavTab.ALBUMS
+    }
+
+    fun closeAlbumDetail() {
+        _activeAlbumScope.value = ActiveAlbumScope.None
     }
 
     fun openOnboarding() {
@@ -273,8 +421,15 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
     fun setShowSearchBar(visible: Boolean) {
         _showSearchBar.value = visible
         if (!visible) {
-            updateFilters { it.copy(query = "") }
+            _searchQueryInput.value = ""
+            _advancedFilters.value = _advancedFilters.value.copy(query = "")
         }
+    }
+
+    fun scanDeviceGalleryIfNeeded() {
+        if (hasScannedOnce) return
+        hasScannedOnce = true
+        refreshDeviceGallery()
     }
 
     fun refreshDeviceGallery() {
@@ -292,8 +447,14 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
         _quickChip.value = chip
     }
 
+    fun applyQuickFilterAndOpenGallery(chip: QuickGalleryChip) {
+        _quickChip.value = chip
+        _activeAlbumScope.value = ActiveAlbumScope.None
+        _currentTab.value = MainNavTab.GALLERY
+    }
+
     fun setSearchQuery(query: String) {
-        _advancedFilters.value = _advancedFilters.value.copy(query = query)
+        _searchQueryInput.value = query
     }
 
     fun updateFilters(transform: (AdvancedSearchFilters) -> AdvancedSearchFilters) {
@@ -302,7 +463,8 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
 
     fun clearAllFilters() {
         _quickChip.value = QuickGalleryChip.ALL
-        _advancedFilters.value = AdvancedSearchFilters(query = _advancedFilters.value.query)
+        _searchQueryInput.value = ""
+        _advancedFilters.value = AdvancedSearchFilters()
     }
 
     fun toggleFormatFilter(format: String) {
@@ -327,31 +489,12 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
 
     fun startOnDemandVisualAnalysis() {
         container.visualAnalyzer.startOnDemandAnalysis()
-        showMessage("Analizando colores y reconocimiento visual offline…")
+        showMessage("Analizando colores y conceptos visuales sin conexión…")
     }
 
     fun stopOnDemandVisualAnalysis() {
         container.visualAnalyzer.stopAnalysis()
         showMessage("Análisis visual pausado.")
-    }
-
-    fun openDeviceAlbum(bucketName: String?) {
-        _activeVirtualAlbumId.value = null
-        _activeBucketFilter.value = bucketName
-        savedGalleryScrollIndex = 0
-        savedGalleryScrollOffset = 0
-    }
-
-    fun openVirtualAlbum(albumId: String?) {
-        _activeBucketFilter.value = null
-        _activeVirtualAlbumId.value = albumId
-        savedGalleryScrollIndex = 0
-        savedGalleryScrollOffset = 0
-    }
-
-    fun clearAlbumScope() {
-        _activeBucketFilter.value = null
-        _activeVirtualAlbumId.value = null
     }
 
     // --- Selection ---
@@ -377,7 +520,7 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
         _selectedIds.value = filteredMedia.value.map { it.id }.toSet()
     }
 
-    // --- Exclusive Nintendo DSi Marks (❤️ / 🍀 / ⭐) ---
+    // --- Exclusive Nintendo DSi Marks ---
 
     fun toggleDsiMark(item: MediaItemEntity, targetMark: DsiMark) {
         val next = if (item.effectiveMark == targetMark) DsiMark.NONE else targetMark
@@ -390,9 +533,9 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
         val ids = _selectedIds.value.toList()
         if (ids.isEmpty()) return
         viewModelScope.launch {
-            mediaDao.setDsiMarkForIds(ids, mark, mark == DsiMark.HEART)
+            mediaDao.setDsiMarkBatch(ids, mark)
             clearSelection()
-            val label = if (mark == DsiMark.NONE) "Marca quitada" else "${mark.emoji} ${mark.label} aplicado"
+            val label = if (mark == DsiMark.NONE) "Marca quitada" else "${mark.label} aplicado"
             showMessage("$label a ${ids.size} elemento(s).")
         }
     }
@@ -409,7 +552,7 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             mediaDao.moveToTrash(ids, System.currentTimeMillis())
             clearSelection()
-            showMessage("${ids.size} elemento(s) movidos a la Papelera (30 días).")
+            showMessage("${ids.size} elemento(s) movidos a la Papelera.")
         }
     }
 
@@ -463,17 +606,53 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             albumDao.deleteLinksForAlbum(albumId)
             albumDao.deleteAlbum(albumId)
-            showMessage("Colección eliminada (tus fotos siguen intactas).")
+            if ((_activeAlbumScope.value as? ActiveAlbumScope.VirtualAlbum)?.albumId == albumId) {
+                _activeAlbumScope.value = ActiveAlbumScope.None
+            }
+            showMessage("Colección eliminada. Tus fotos siguen intactas.")
         }
     }
 
-    // --- Batch Planner & Execution ---
+    // --- Batch Planner & Full-Album Multi-Batch Sessions ---
 
     fun planBatch(criteria: BatchSelectionCriteria): PlannedBatch {
         return BatchPlanner.plan(allMedia.value, criteria)
     }
 
-    fun launchCustomBatch(title: String, criteria: BatchSelectionCriteria) {
+    fun buildAlbumBackupTarget(
+        title: String,
+        bucketName: String? = null,
+        virtualAlbumId: String? = null
+    ): AlbumBackupTarget {
+        val explicitIds = virtualAlbumId?.let { id ->
+            albumLinks.value.filter { it.albumId == id }.map { it.mediaId }.toSet()
+        }
+        val criteria = BatchSelectionCriteria(
+            direction = BatchDirection.UPLOAD,
+            bucketNames = bucketName?.let(::setOf) ?: emptySet(),
+            explicitIds = explicitIds ?: emptySet(),
+            maxFilesInBatch = Int.MAX_VALUE,
+            maxTotalBatchBytes = Long.MAX_VALUE,
+            sortOrder = BatchSortOrder.NEWEST_FIRST,
+            wifiOnly = config.value.autoBackupWifiOnly
+        )
+        val batches = BatchPlanner.planAllBatches(allMedia.value, criteria)
+        val pendingItems = batches.flatMap { it.selectedItems }
+        return AlbumBackupTarget(
+            title = title,
+            bucketName = bucketName,
+            virtualAlbumId = virtualAlbumId,
+            pendingItems = pendingItems,
+            totalPendingBytes = pendingItems.sumOf { it.sizeBytes },
+            estimatedBatches = batches.size
+        )
+    }
+
+    fun launchCustomBatch(
+        title: String,
+        criteria: BatchSelectionCriteria,
+        chargingOnly: Boolean = false
+    ) {
         if (!config.value.isConfigured) {
             showMessage("Primero vincula tu bot y canal de Telegram.")
             return
@@ -484,22 +663,82 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
             return
         }
         viewModelScope.launch {
-            container.batchManager.startPlannedBatch(title, criteria, planned, isAutoScheduled = false)
+            container.batchManager.startPlannedBatch(
+                title = title,
+                criteria = criteria,
+                planned = planned,
+                isAutoScheduled = false,
+                chargingOnly = chargingOnly
+            )
             clearSelection()
             showMessage("Lote iniciado con ${planned.selectedItems.size} elementos.")
         }
     }
 
-    fun backupFolderNow(bucketName: String) {
+    fun startFullAlbumBackupSession(
+        title: String,
+        bucketName: String? = null,
+        virtualAlbumId: String? = null,
+        wifiOnly: Boolean,
+        chargingOnly: Boolean,
+        sortOrder: BatchSortOrder = BatchSortOrder.NEWEST_FIRST
+    ) {
+        if (!config.value.isConfigured) {
+            showMessage("Primero vincula tu bot y canal de Telegram.")
+            return
+        }
+        val explicitIds = virtualAlbumId?.let { id ->
+            albumLinks.value.filter { it.albumId == id }.map { it.mediaId }.toSet()
+        }
         val criteria = BatchSelectionCriteria(
             direction = BatchDirection.UPLOAD,
-            bucketNames = setOf(bucketName),
-            maxFilesInBatch = 100,
-            maxTotalBatchBytes = 1024L * 1024L * 1024L,
-            sortOrder = BatchSortOrder.NEWEST_FIRST,
-            wifiOnly = config.value.autoBackupWifiOnly
+            bucketNames = bucketName?.let(::setOf) ?: emptySet(),
+            explicitIds = explicitIds ?: emptySet(),
+            maxFilesInBatch = Int.MAX_VALUE,
+            maxTotalBatchBytes = Long.MAX_VALUE,
+            sortOrder = sortOrder,
+            wifiOnly = wifiOnly
         )
-        launchCustomBatch("Carpeta: $bucketName", criteria)
+        viewModelScope.launch {
+            val session = container.batchManager.startFullAlbumSession(
+                title = title,
+                allMedia = allMedia.value,
+                criteria = criteria,
+                chargingOnly = chargingOnly
+            )
+            if (session == null) {
+                showMessage("Este álbum ya está completamente respaldado en Telegram.")
+            } else {
+                showMessage(
+                    "Respaldo completo iniciado: ${session.totalItems} archivos en ${session.totalBatches} lote(s)."
+                )
+            }
+        }
+    }
+
+    fun startSingleBatchAlbumBackup(
+        title: String,
+        bucketName: String? = null,
+        virtualAlbumId: String? = null,
+        wifiOnly: Boolean,
+        chargingOnly: Boolean,
+        maxFiles: Int = BatchPlanner.DEFAULT_SUB_BATCH_MAX_FILES,
+        maxBytes: Long = BatchPlanner.DEFAULT_SUB_BATCH_MAX_BYTES,
+        sortOrder: BatchSortOrder = BatchSortOrder.NEWEST_FIRST
+    ) {
+        val explicitIds = virtualAlbumId?.let { id ->
+            albumLinks.value.filter { it.albumId == id }.map { it.mediaId }.toSet()
+        }
+        val criteria = BatchSelectionCriteria(
+            direction = BatchDirection.UPLOAD,
+            bucketNames = bucketName?.let(::setOf) ?: emptySet(),
+            explicitIds = explicitIds ?: emptySet(),
+            maxFilesInBatch = maxFiles,
+            maxTotalBatchBytes = maxBytes,
+            sortOrder = sortOrder,
+            wifiOnly = wifiOnly
+        )
+        launchCustomBatch(title, criteria, chargingOnly = chargingOnly)
     }
 
     fun enqueueSelectedUploadBatch() {
@@ -508,12 +747,50 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
         val criteria = BatchSelectionCriteria(
             direction = BatchDirection.UPLOAD,
             explicitIds = ids,
-            maxFilesInBatch = ids.size,
+            maxFilesInBatch = Int.MAX_VALUE,
+            maxTotalBatchBytes = Long.MAX_VALUE,
+            sortOrder = BatchSortOrder.NEWEST_FIRST,
+            wifiOnly = config.value.autoBackupWifiOnly
+        )
+        viewModelScope.launch {
+            val session = container.batchManager.startFullAlbumSession(
+                title = "Selección manual (${ids.size})",
+                allMedia = allMedia.value,
+                criteria = criteria
+            )
+            clearSelection()
+            if (session == null) {
+                showMessage("Los archivos seleccionados ya están respaldados o en cola.")
+            } else {
+                showMessage("Subida en cola: ${session.totalItems} archivo(s).")
+            }
+        }
+    }
+
+    fun enqueueSelectedDownloadBatch() {
+        val ids = _selectedIds.value
+        if (ids.isEmpty()) return
+        val criteria = BatchSelectionCriteria(
+            direction = BatchDirection.DOWNLOAD,
+            explicitIds = ids,
+            maxFilesInBatch = Int.MAX_VALUE,
             maxTotalBatchBytes = Long.MAX_VALUE,
             sortOrder = BatchSortOrder.NEWEST_FIRST,
             wifiOnly = false
         )
-        launchCustomBatch("Selección manual (${ids.size})", criteria)
+        viewModelScope.launch {
+            val session = container.batchManager.startFullAlbumSession(
+                title = "Descarga manual (${ids.size})",
+                allMedia = allMedia.value,
+                criteria = criteria
+            )
+            clearSelection()
+            if (session == null) {
+                showMessage("No hay archivos en la nube pendientes de descargar.")
+            } else {
+                showMessage("Descarga en cola: ${session.totalItems} archivo(s).")
+            }
+        }
     }
 
     fun pauseBatch(jobId: String) {
@@ -528,7 +805,36 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch { container.batchManager.cancelBatch(jobId) }
     }
 
-    // --- Single Item Viewer Operations ---
+    fun pauseSession(sessionId: String) {
+        viewModelScope.launch { container.batchManager.pauseSession(sessionId) }
+    }
+
+    fun resumeSession(sessionId: String) {
+        viewModelScope.launch { container.batchManager.resumeSession(sessionId) }
+    }
+
+    fun cancelSession(sessionId: String) {
+        viewModelScope.launch { container.batchManager.cancelSession(sessionId) }
+    }
+
+    fun retryFailedInSession(sessionId: String) {
+        viewModelScope.launch { container.batchManager.retryFailedInSession(sessionId) }
+    }
+
+    // --- Single Item Viewer & Album Mesa Operations ---
+
+    suspend fun resolvePlayableMediaUri(item: MediaItemEntity): Uri? = withContext(Dispatchers.IO) {
+        if (!item.localUri.isNullOrBlank()) return@withContext Uri.parse(item.localUri)
+        val cached = item.cachedCloudPath
+        if (!cached.isNullOrBlank()) {
+            val file = File(cached)
+            if (file.exists() && file.length() > 0L) {
+                container.previewStorage.touch(file)
+                return@withContext Uri.fromFile(file)
+            }
+        }
+        null
+    }
 
     fun ensureCloudThumbnail(item: MediaItemEntity) {
         if (item.hasLocalCopy || !item.localThumbPath.isNullOrBlank() || item.telegramThumbFileId.isNullOrBlank()) return
@@ -542,82 +848,133 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
             showMessage("Vincula tu bot de Telegram antes de respaldar.")
             return
         }
+        if (_viewerTransferByMediaId.value[item.id]?.isLoading == true) return
         viewModelScope.launch {
-            _viewerTransfer.value = ViewerTransferState(isLoading = true, statusText = "Subiendo a Telegram…")
+            setViewerTransfer(item.id, ViewerTransferState(isLoading = true, statusText = "Subiendo a Telegram…"))
             runCatching {
                 container.transferEngine.uploadMediaItem(
                     item = item,
                     onProgress = { p ->
-                        _viewerTransfer.value = _viewerTransfer.value.copy(progress = p)
+                        updateViewerTransfer(item.id) { it.copy(progress = p) }
                     },
                     onStatusMessage = { msg ->
-                        _viewerTransfer.value = _viewerTransfer.value.copy(statusText = msg)
+                        updateViewerTransfer(item.id) { it.copy(statusText = msg) }
                     }
                 )
                 runCatching { container.indexSyncManager.pushIndexToTelegram() }
             }.onSuccess {
-                _viewerTransfer.value = ViewerTransferState()
+                clearViewerTransfer(item.id)
                 showMessage("Respaldado en Telegram correctamente.")
             }.onFailure {
                 val err = HumanErrorMapper.map(it)
-                _viewerTransfer.value = ViewerTransferState(error = err)
+                setViewerTransfer(item.id, ViewerTransferState(error = err))
                 showMessage("${err.title}: ${err.message}")
             }
         }
     }
 
     fun downloadCloudItem(item: MediaItemEntity, saveToGallery: Boolean, onReady: (File) -> Unit = {}) {
+        if (_viewerTransferByMediaId.value[item.id]?.isLoading == true) return
         viewModelScope.launch {
-            _viewerTransfer.value = ViewerTransferState(isLoading = true, statusText = "Descargando desde Telegram…")
+            setViewerTransfer(item.id, ViewerTransferState(isLoading = true, statusText = "Descargando desde Telegram…"))
             runCatching {
                 container.transferEngine.downloadMediaItem(
                     item = item,
                     saveToDeviceGallery = saveToGallery,
                     onProgress = { p ->
-                        _viewerTransfer.value = _viewerTransfer.value.copy(progress = p)
+                        updateViewerTransfer(item.id) { it.copy(progress = p) }
                     },
                     onStatusMessage = { msg ->
-                        _viewerTransfer.value = _viewerTransfer.value.copy(statusText = msg)
+                        updateViewerTransfer(item.id) { it.copy(statusText = msg) }
                     }
                 )
             }.onSuccess { file ->
-                _viewerTransfer.value = ViewerTransferState()
+                clearViewerTransfer(item.id)
                 if (saveToGallery) showMessage("Guardado en la galería del teléfono.")
                 onReady(file)
             }.onFailure {
                 val err = HumanErrorMapper.map(it)
-                _viewerTransfer.value = ViewerTransferState(error = err)
+                setViewerTransfer(item.id, ViewerTransferState(error = err))
                 showMessage("${err.title}: ${err.message}")
             }
         }
     }
 
-    // --- Free Up Space ---
-
-    fun createFreeSpaceDeleteIntent(items: List<MediaItemEntity>): PendingIntent? {
-        return container.scanner.createNativeDeleteIntent(items)
+    private fun setViewerTransfer(mediaId: String, state: ViewerTransferState) {
+        _viewerTransferByMediaId.value = _viewerTransferByMediaId.value + (mediaId to state)
     }
 
-    fun onNativeFreeSpaceConfirmed(items: List<MediaItemEntity>) {
-        viewModelScope.launch {
-            mediaDao.markLocalFreed(items.map { it.id })
-            showMessage("Se liberaron ${items.size} copias locales. Siguen seguras en Telegram.")
+    private fun updateViewerTransfer(mediaId: String, transform: (ViewerTransferState) -> ViewerTransferState) {
+        val current = _viewerTransferByMediaId.value[mediaId] ?: ViewerTransferState()
+        _viewerTransferByMediaId.value = _viewerTransferByMediaId.value + (mediaId to transform(current))
+    }
+
+    private fun clearViewerTransfer(mediaId: String) {
+        _viewerTransferByMediaId.value = _viewerTransferByMediaId.value - mediaId
+    }
+
+    // --- Free Up Space (API 26–35) ---
+
+    fun getFreeableItemsForAlbum(bucketName: String? = null, virtualAlbumId: String? = null): List<MediaItemEntity> {
+        val freeable = freeableMedia.value
+        return when {
+            bucketName != null -> freeable.filter { it.bucketName == bucketName }
+            virtualAlbumId != null -> {
+                val allowed = albumLinks.value.filter { it.albumId == virtualAlbumId }.map { it.mediaId }.toSet()
+                freeable.filter { it.id in allowed }
+            }
+            else -> freeable
         }
     }
 
-    fun freeSpaceLegacy(items: List<MediaItemEntity>) {
+    fun stagePendingFreeSpaceItems(items: List<MediaItemEntity>) {
+        _pendingFreeSpaceItems.value = items
+    }
+
+    fun consumePendingFreeSpaceItems(): List<MediaItemEntity> {
+        val items = _pendingFreeSpaceItems.value
+        _pendingFreeSpaceItems.value = emptyList()
+        return items
+    }
+
+    fun createFreeSpaceDeleteIntents(items: List<MediaItemEntity>): List<Pair<PendingIntent, List<MediaItemEntity>>> {
+        return container.scanner.createNativeDeleteIntents(items)
+    }
+
+    fun onNativeFreeSpaceConfirmed(items: List<MediaItemEntity>) {
+        if (items.isEmpty()) return
         viewModelScope.launch {
-            val deleted = container.scanner.deleteLocalLegacy(items)
-            if (deleted.isNotEmpty()) {
-                mediaDao.markLocalFreed(deleted)
-                showMessage("Se liberaron ${deleted.size} copias locales.")
-            } else {
-                showMessage("No se pudieron borrar archivos locales en este dispositivo.")
+            mediaDao.markLocalFreedBatch(items.map { it.id })
+            showMessage("Se liberaron ${items.size} copias locales. Siguen visibles y seguras en Telegram.")
+        }
+    }
+
+    fun freeSpaceLegacy(
+        items: List<MediaItemEntity>,
+        onConsentRequired: (android.content.IntentSender, MediaItemEntity) -> Unit = { _, _ -> }
+    ) {
+        viewModelScope.launch {
+            when (val result = container.scanner.deleteLocalSingleOrLegacy(items)) {
+                is LegacyDeleteResult.Deleted -> {
+                    if (result.deletedIds.isNotEmpty()) {
+                        mediaDao.markLocalFreedBatch(result.deletedIds)
+                        showMessage("Se liberaron ${result.deletedIds.size} copias locales.")
+                    } else {
+                        showMessage("No se pudieron borrar archivos locales en este dispositivo.")
+                    }
+                }
+                is LegacyDeleteResult.RequiresUserConsent -> {
+                    if (result.deletedIds.isNotEmpty()) {
+                        mediaDao.markLocalFreedBatch(result.deletedIds)
+                    }
+                    stagePendingFreeSpaceItems(listOf(result.pendingItem))
+                    onConsentRequired(result.intentSender, result.pendingItem)
+                }
             }
         }
     }
 
-    // --- Settings, Themes, Grid, Auto-Backup Schedule & Index Sync ---
+    // --- Settings, Themes, Grid, Album View Mode, Previews, Auto-Backup ---
 
     fun setThemePreset(preset: CistaThemePreset) {
         container.configStore.update { it.copy(themePreset = preset) }
@@ -628,10 +985,33 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun setGridColumns(columns: Int) {
-        val clamped = columns.coerceIn(2, 5)
+        val clamped = columns.coerceIn(TelegramConfig.MIN_GRID_COLUMNS, TelegramConfig.MAX_GRID_COLUMNS)
         if (config.value.gridColumns != clamped) {
             container.configStore.update { it.copy(gridColumns = clamped) }
         }
+    }
+
+    fun setAlbumDefaultViewMode(mode: AlbumViewMode) {
+        container.configStore.update { it.copy(albumDefaultViewMode = mode) }
+    }
+
+    fun setHdCloudPreviewsEnabled(enabled: Boolean) {
+        container.configStore.update { it.copy(hdCloudPreviewsEnabled = enabled) }
+    }
+
+    fun setHdPreviewBudgetMb(budgetMb: Int) {
+        container.configStore.update {
+            it.copy(
+                hdPreviewBudgetMb = budgetMb.coerceIn(
+                    TelegramConfig.MIN_HD_PREVIEW_BUDGET_MB,
+                    TelegramConfig.MAX_HD_PREVIEW_BUDGET_MB
+                )
+            )
+        }
+    }
+
+    fun setMesaBackdropTextureEnabled(enabled: Boolean) {
+        container.configStore.update { it.copy(mesaBackdropTextureEnabled = enabled) }
     }
 
     fun updateAutoBackupSettings(transform: (TelegramConfig) -> TelegramConfig) {
@@ -683,11 +1063,20 @@ class CistaViewModel(private val container: AppContainer) : ViewModel() {
     fun clearPreviewCache() {
         viewModelScope.launch {
             val freed = container.transferEngine.clearPreviewCache()
-            showMessage("Caché local liberada (${com.cista.app.core.Formatters.formatBytes(freed)}).")
+            showMessage("Caché temporal liberada (${Formatters.formatBytes(freed)}).")
+        }
+    }
+
+    fun clearHdPreviews() {
+        viewModelScope.launch {
+            val freed = container.transferEngine.clearHdPreviews()
+            showMessage("Vistas previas HD liberadas (${Formatters.formatBytes(freed)}).")
         }
     }
 
     fun previewCacheSizeBytes(): Long = container.transferEngine.previewCacheSizeBytes()
+
+    fun hdPreviewsSizeBytes(): Long = container.transferEngine.hdPreviewsSizeBytes()
 
     // --- Onboarding Wizard ---
 

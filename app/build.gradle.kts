@@ -1,3 +1,6 @@
+import java.io.File
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -5,6 +8,31 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
     id("com.google.devtools.ksp")
 }
+
+val keystoreProperties = Properties().apply {
+    val propsFile = rootProject.file("keystore.properties")
+    if (propsFile.isFile) {
+        propsFile.inputStream().use { load(it) }
+    }
+}
+
+fun resolveSigningValue(envKey: String, propKey: String): String? {
+    return System.getenv(envKey)?.takeIf { it.isNotBlank() }
+        ?: keystoreProperties.getProperty(propKey)?.takeIf { it.isNotBlank() }
+        ?: keystoreProperties.getProperty(envKey)?.takeIf { it.isNotBlank() }
+}
+
+val releaseStorePath = resolveSigningValue("CISTA_KEYSTORE_PATH", "storeFile")
+val releaseStorePassword = resolveSigningValue("CISTA_KEYSTORE_PASSWORD", "storePassword")
+val releaseKeyAlias = resolveSigningValue("CISTA_KEY_ALIAS", "keyAlias")
+val releaseKeyPassword = resolveSigningValue("CISTA_KEY_PASSWORD", "keyPassword")
+val releaseStoreFile = releaseStorePath
+    ?.let { path -> File(path).let { if (it.isAbsolute) it else rootProject.file(path) } }
+    ?.takeIf { it.isFile }
+val hasReleaseSigning = releaseStoreFile != null &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
 
 android {
     namespace = "com.cista.app"
@@ -14,8 +42,8 @@ android {
         applicationId = "com.cista.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -23,9 +51,27 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
+            isShrinkResources = true
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -35,6 +81,13 @@ android {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
         }
+    }
+
+    val includeE2eTests = providers.gradleProperty("includeE2eTests")
+        .map { it.isBlank() || it.equals("true", ignoreCase = true) }
+        .getOrElse(false)
+    if (includeE2eTests) {
+        sourceSets.getByName("test").java.srcDir("src/e2eTest/java")
     }
 
     compileOptions {
@@ -62,6 +115,10 @@ android {
     }
 }
 
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
     implementation(composeBom)
@@ -81,7 +138,6 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
-    implementation("androidx.navigation:navigation-compose:2.8.4")
 
     // Room (SQLite)
     val roomVersion = "2.6.1"
@@ -117,5 +173,6 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    testImplementation("org.xerial:sqlite-jdbc:3.41.2.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

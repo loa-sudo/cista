@@ -238,7 +238,8 @@ class TelegramBotApiClient(
 
         if (thumbnailFile != null && thumbnailFile.exists() && thumbnailFile.length() in 1..200_000) {
             val thumbBody = ProgressFileRequestBody(thumbnailFile, "image/jpeg".toMediaType(), null)
-            multipart.addFormDataPart("thumbnail", "thumb.jpg", thumbBody)
+            multipart.addFormDataPart("thumbnail", "attach://thumb")
+            multipart.addFormDataPart("thumb", "thumb.jpg", thumbBody)
         }
 
         val request = Request.Builder()
@@ -314,22 +315,44 @@ class TelegramBotApiClient(
             val body = response.body ?: throw IOException("Respuesta vacía al descargar archivo.")
             val total = body.contentLength().takeIf { it > 0 } ?: tgFile.fileSize ?: -1L
             destination.parentFile?.mkdirs()
-            destination.outputStream().use { out ->
-                val buffer = ByteArray(64 * 1024)
-                var copied = 0L
-                val input = body.byteStream()
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read == -1) break
-                    out.write(buffer, 0, read)
-                    copied += read
-                    if (total > 0 && onProgress != null) {
-                        onProgress((copied.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+            val tempFile = File(destination.parentFile, "${destination.name}.tmp")
+            var lastEmitMs = 0L
+            var lastProgress = -1f
+            try {
+                tempFile.outputStream().use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    var copied = 0L
+                    val input = body.byteStream()
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        out.write(buffer, 0, read)
+                        copied += read
+                        if (total > 0 && onProgress != null) {
+                            val fraction = (copied.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                            val nowMs = System.currentTimeMillis()
+                            if (nowMs - lastEmitMs >= PROGRESS_THROTTLE_MS || fraction - lastProgress >= PROGRESS_MIN_DELTA) {
+                                lastEmitMs = nowMs
+                                lastProgress = fraction
+                                onProgress(fraction)
+                            }
+                        }
                     }
+                    out.flush()
                 }
+                if (destination.exists()) {
+                    destination.delete()
+                }
+                if (!tempFile.renameTo(destination)) {
+                    tempFile.copyTo(destination, overwrite = true)
+                    tempFile.delete()
+                }
+                onProgress?.invoke(1f)
+                destination
+            } catch (t: Throwable) {
+                tempFile.delete()
+                throw t
             }
-            onProgress?.invoke(1f)
-            destination
         }
     }
 
@@ -352,6 +375,9 @@ class TelegramBotApiClient(
     }
 
     companion object {
+        private const val PROGRESS_THROTTLE_MS = 80L
+        private const val PROGRESS_MIN_DELTA = 0.02f
+
         fun defaultOkHttpClient(): OkHttpClient {
             return OkHttpClient.Builder()
                 .connectTimeout(30, TimeUnit.SECONDS)
@@ -374,6 +400,8 @@ private class ProgressFileRequestBody(
 
     override fun writeTo(sink: BufferedSink) {
         val total = contentLength().coerceAtLeast(1L)
+        var lastEmitMs = 0L
+        var lastProgress = -1f
         file.source().use { source ->
             var uploaded = 0L
             val bufferSize = 32L * 1024L
@@ -382,7 +410,15 @@ private class ProgressFileRequestBody(
                 if (read == -1L) break
                 uploaded += read
                 sink.flush()
-                onProgress?.invoke((uploaded.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                if (onProgress != null) {
+                    val fraction = (uploaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                    val nowMs = System.currentTimeMillis()
+                    if (fraction >= 1f || nowMs - lastEmitMs >= 80L || fraction - lastProgress >= 0.02f) {
+                        lastEmitMs = nowMs
+                        lastProgress = fraction
+                        onProgress.invoke(fraction)
+                    }
+                }
             }
         }
     }

@@ -130,7 +130,7 @@ class IndexSyncManager(
      * channel/group and pins it so a fresh phone can restore the entire gallery via getChat.
      */
     suspend fun pushIndexToTelegram(): Long = withContext(Dispatchers.IO) {
-        val cfg = configStore.config.value
+        val cfg = configStore.awaitSecretsLoaded()
         require(cfg.isConfigured) { "Configura tu bot y canal de Telegram antes de sincronizar el índice." }
 
         val backedUp = mediaDao.getAllBackedUp()
@@ -227,7 +227,7 @@ class IndexSyncManager(
      */
     suspend fun restoreIndexFromTelegram(explicitFileId: String? = null): RestoreSummary =
         withContext(Dispatchers.IO) {
-            val cfg = configStore.config.value
+            val cfg = configStore.awaitSecretsLoaded()
             require(cfg.isConfigured) { "Configura Telegram antes de restaurar el índice." }
 
             val fileId = explicitFileId ?: run {
@@ -286,6 +286,7 @@ class IndexSyncManager(
                     aiLabelsCsv = localMatch.aiLabelsCsv.ifBlank { cloud.aiLabelsCsv },
                     tagsCsv = cloud.tagsCsv.ifBlank { localMatch.tagsCsv },
                     metadataJson = cloud.metadataJson ?: localMatch.metadataJson,
+                    localHdPreviewPath = localMatch.localHdPreviewPath,
                     verifiedAt = cloud.verifiedAt ?: System.currentTimeMillis()
                 )
             } else {
@@ -313,6 +314,7 @@ class IndexSyncManager(
                     isChunked = cloud.isChunked,
                     chunkCount = cloud.chunkCount,
                     localThumbPath = localMatch?.localThumbPath,
+                    localHdPreviewPath = localMatch?.localHdPreviewPath,
                     cachedCloudPath = localMatch?.cachedCloudPath,
                     isFavorite = cloudMark == DsiMark.HEART,
                     dsiMark = cloudMark,

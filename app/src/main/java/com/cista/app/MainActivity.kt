@@ -2,6 +2,7 @@ package com.cista.app
 
 import android.Manifest
 import android.app.Activity
+import android.app.PendingIntent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -11,7 +12,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,10 +22,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.Collections
-import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Collections
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -34,7 +37,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,19 +45,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.cista.app.core.BiometricLockHelper
 import com.cista.app.core.CistaApp
 import com.cista.app.data.local.MediaItemEntity
+import com.cista.app.ui.ActiveAlbumScope
 import com.cista.app.ui.CistaViewModel
 import com.cista.app.ui.MainNavTab
+import com.cista.app.ui.albums.AlbumDetailScreen
 import com.cista.app.ui.albums.AlbumsScreen
 import com.cista.app.ui.batches.BatchesScreen
+import com.cista.app.ui.components.CistaDragonflyMark
 import com.cista.app.ui.gallery.GalleryScreen
 import com.cista.app.ui.onboarding.OnboardingScreen
 import com.cista.app.ui.settings.SettingsScreen
@@ -69,10 +74,10 @@ private data class BottomTabMeta(
 )
 
 private val bottomTabs = listOf(
-    BottomTabMeta(MainNavTab.GALLERY, "Galería", Icons.Default.PhotoLibrary),
-    BottomTabMeta(MainNavTab.ALBUMS, "Álbumes", Icons.Default.Collections),
-    BottomTabMeta(MainNavTab.BATCHES, "Lotes", Icons.Default.CloudUpload),
-    BottomTabMeta(MainNavTab.SETTINGS, "Ajustes", Icons.Default.Settings)
+    BottomTabMeta(MainNavTab.GALLERY, "Galería", Icons.Rounded.PhotoLibrary),
+    BottomTabMeta(MainNavTab.ALBUMS, "Álbumes", Icons.Rounded.Collections),
+    BottomTabMeta(MainNavTab.BATCHES, "Lotes", Icons.Rounded.CloudUpload),
+    BottomTabMeta(MainNavTab.SETTINGS, "Ajustes", Icons.Rounded.Settings)
 )
 
 class MainActivity : FragmentActivity() {
@@ -85,7 +90,7 @@ class MainActivity : FragmentActivity() {
 
         setContent {
             val vm: CistaViewModel = viewModel(factory = CistaViewModel.factory(container))
-            val config by vm.config.collectAsState()
+            val config by vm.config.collectAsStateWithLifecycle()
             CistaTheme(
                 preset = config.themePreset,
                 appearanceMode = config.appearanceMode
@@ -102,19 +107,21 @@ private fun CistaRootHost(
     viewModel: CistaViewModel
 ) {
     val context = LocalContext.current
-    val config by viewModel.config.collectAsState()
-    val snackbarMsg by viewModel.snackbarMessage.collectAsState()
-    val currentTab by viewModel.currentTab.collectAsState()
-    val showOnboarding by viewModel.showOnboarding.collectAsState()
-    val viewerMediaId by viewModel.viewerMediaId.collectAsState()
-    val unlocked by viewModel.isUnlocked.collectAsState()
-    val selectedIds by viewModel.selectedIds.collectAsState()
-    val showSearchBar by viewModel.showSearchBar.collectAsState()
-    val activeBucket by viewModel.activeBucketFilter.collectAsState()
-    val activeVirtualAlbumId by viewModel.activeVirtualAlbumId.collectAsState()
+    val config by viewModel.config.collectAsStateWithLifecycle()
+    val snackbarMsg by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+    val currentTab by viewModel.currentTab.collectAsStateWithLifecycle()
+    val showOnboarding by viewModel.showOnboarding.collectAsStateWithLifecycle()
+    val viewerMediaId by viewModel.viewerMediaId.collectAsStateWithLifecycle()
+    val unlocked by viewModel.isUnlocked.collectAsStateWithLifecycle()
+    val selectedIds by viewModel.selectedIds.collectAsStateWithLifecycle()
+    val showSearchBar by viewModel.showSearchBar.collectAsStateWithLifecycle()
+    val activeAlbumScope by viewModel.activeAlbumScope.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
-    var pendingFreeSpaceItems by remember { mutableStateOf<List<MediaItemEntity>>(emptyList()) }
+    var remainingNativeDeleteBatches by remember {
+        mutableStateOf<List<Pair<PendingIntent, List<MediaItemEntity>>>>(emptyList())
+    }
+    var remainingLegacyItems by remember { mutableStateOf<List<MediaItemEntity>>(emptyList()) }
 
     val requiredMediaPermissions = remember { buildRequiredPermissions() }
     var hasMediaPermission by remember {
@@ -130,25 +137,81 @@ private fun CistaRootHost(
         }
     }
 
+    lateinit var launchLegacyFlow: (List<MediaItemEntity>) -> Unit
+
     val deleteRequestLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
-        if (result.resultCode == Activity.RESULT_OK && pendingFreeSpaceItems.isNotEmpty()) {
-            viewModel.onNativeFreeSpaceConfirmed(pendingFreeSpaceItems)
+        val confirmedChunk = viewModel.consumePendingFreeSpaceItems()
+        if (result.resultCode == Activity.RESULT_OK && confirmedChunk.isNotEmpty()) {
+            viewModel.onNativeFreeSpaceConfirmed(confirmedChunk)
         }
-        pendingFreeSpaceItems = emptyList()
+        // Advance to next chunk for API 30+ >250 items
+        val nextNative = remainingNativeDeleteBatches.firstOrNull()
+        if (nextNative != null && result.resultCode == Activity.RESULT_OK) {
+            viewModel.stagePendingFreeSpaceItems(nextNative.second)
+        } else {
+            remainingNativeDeleteBatches = emptyList()
+        }
+
+        // Advance API 29 RecoverableSecurityException sequential queue
+        if (remainingLegacyItems.isNotEmpty() && result.resultCode == Activity.RESULT_OK) {
+            val rest = remainingLegacyItems
+            remainingLegacyItems = emptyList()
+            launchLegacyFlow(rest)
+        } else if (result.resultCode != Activity.RESULT_OK) {
+            remainingLegacyItems = emptyList()
+        }
+    }
+
+    launchLegacyFlow = { items ->
+        if (items.isNotEmpty()) {
+            viewModel.freeSpaceLegacy(items) { intentSender, pendingItem ->
+                val idx = items.indexOfFirst { it.id == pendingItem.id }
+                remainingLegacyItems = if (idx >= 0 && idx + 1 < items.size) {
+                    items.subList(idx + 1, items.size)
+                } else {
+                    emptyList()
+                }
+                deleteRequestLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+            }
+        }
+    }
+
+    val pendingDeleteItems by viewModel.pendingFreeSpaceItems.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingDeleteItems, remainingNativeDeleteBatches) {
+        val next = remainingNativeDeleteBatches.firstOrNull() ?: return@LaunchedEffect
+        if (pendingDeleteItems.isNotEmpty() && next.second == pendingDeleteItems) {
+            remainingNativeDeleteBatches = remainingNativeDeleteBatches.drop(1)
+            deleteRequestLauncher.launch(IntentSenderRequest.Builder(next.first.intentSender).build())
+        }
+    }
+
+    val requestFreeUpSpace: (List<MediaItemEntity>) -> Unit = { items ->
+        if (items.isNotEmpty()) {
+            val intents = viewModel.createFreeSpaceDeleteIntents(items)
+            if (intents.isNotEmpty()) {
+                val first = intents.first()
+                viewModel.stagePendingFreeSpaceItems(first.second)
+                remainingNativeDeleteBatches = intents
+            } else {
+                launchLegacyFlow(items)
+            }
+        }
     }
 
     LaunchedEffect(hasMediaPermission) {
         if (hasMediaPermission) {
-            viewModel.refreshDeviceGallery()
+            viewModel.scanDeviceGalleryIfNeeded()
         }
     }
 
-    LaunchedEffect(snackbarMsg) {
-        snackbarMsg?.let { msg ->
-            snackbarHostState.showSnackbar(msg)
-            viewModel.consumeMessage()
+    LaunchedEffect(snackbarMsg, viewerMediaId) {
+        if (viewerMediaId == null) {
+            snackbarMsg?.let { msg ->
+                snackbarHostState.showSnackbar(msg)
+                viewModel.consumeMessage()
+            }
         }
     }
 
@@ -168,8 +231,7 @@ private fun CistaRootHost(
             showOnboarding ||
             selectedIds.isNotEmpty() ||
             showSearchBar ||
-            activeBucket != null ||
-            activeVirtualAlbumId != null ||
+            activeAlbumScope != ActiveAlbumScope.None ||
             currentTab != MainNavTab.GALLERY
     ) {
         when {
@@ -177,10 +239,7 @@ private fun CistaRootHost(
             showOnboarding -> viewModel.closeOnboarding()
             selectedIds.isNotEmpty() -> viewModel.clearSelection()
             showSearchBar -> viewModel.setShowSearchBar(false)
-            activeBucket != null || activeVirtualAlbumId != null -> {
-                viewModel.clearAlbumScope()
-                viewModel.selectTab(MainNavTab.ALBUMS)
-            }
+            activeAlbumScope != ActiveAlbumScope.None -> viewModel.closeAlbumDetail()
             currentTab != MainNavTab.GALLERY -> viewModel.selectTab(MainNavTab.GALLERY)
         }
     }
@@ -191,12 +250,15 @@ private fun CistaRootHost(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_cista_dragonfly),
-                    contentDescription = "Cista.",
+                CistaDragonflyMark(
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(64.dp)
                 )
-                Text("Cista. está bloqueada", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text(
+                    "Cista. está bloqueada",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold
+                )
                 Button(
                     onClick = {
                         BiometricLockHelper.authenticate(
@@ -222,68 +284,88 @@ private fun CistaRootHost(
         return
     }
 
-    if (viewerMediaId != null) {
-        MediaViewerScreen(
-            initialMediaId = viewerMediaId!!,
-            viewModel = viewModel,
-            onBack = { viewModel.closeViewer() }
-        )
-        return
-    }
+    // Single root Box keeps Gallery / AlbumDetail mounted beneath overlay MediaViewerScreen
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            bottomBar = {
+                if (activeAlbumScope == ActiveAlbumScope.None) {
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        tonalElevation = 0.dp
+                    ) {
+                        bottomTabs.forEach { tabMeta ->
+                            NavigationBarItem(
+                                selected = currentTab == tabMeta.tab,
+                                onClick = {
+                                    viewModel.selectTab(tabMeta.tab)
+                                },
+                                icon = { Icon(tabMeta.icon, contentDescription = tabMeta.label) },
+                                label = { Text(tabMeta.label) }
+                            )
+                        }
+                    }
+                }
+            }
+        ) { padding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = padding.calculateBottomPadding())
+            ) {
+                when (currentTab) {
+                    MainNavTab.GALLERY -> GalleryScreen(
+                        viewModel = viewModel,
+                        hasMediaPermission = hasMediaPermission,
+                        onRequestMediaPermission = { permissionLauncher.launch(requiredMediaPermissions) },
+                        onOpenOnboarding = { viewModel.openOnboarding() },
+                        onOpenMedia = { mediaId -> viewModel.openViewer(mediaId, fromAlbumScope = false) },
+                        onRequestFreeUpSpace = requestFreeUpSpace
+                    )
 
-    Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        bottomBar = {
-            NavigationBar {
-                bottomTabs.forEach { tabMeta ->
-                    NavigationBarItem(
-                        selected = currentTab == tabMeta.tab,
-                        onClick = { viewModel.selectTab(tabMeta.tab) },
-                        icon = { Icon(tabMeta.icon, contentDescription = tabMeta.label) },
-                        label = { Text(tabMeta.label) }
+                    MainNavTab.ALBUMS -> {
+                        val scope = activeAlbumScope
+                        if (scope != ActiveAlbumScope.None) {
+                            AlbumDetailScreen(
+                                scope = scope,
+                                viewModel = viewModel,
+                                onBack = { viewModel.closeAlbumDetail() },
+                                onOpenViewer = { mediaId -> viewModel.openViewer(mediaId, fromAlbumScope = true) }
+                            )
+                        } else {
+                            AlbumsScreen(
+                                viewModel = viewModel,
+                                onRequestFreeSpace = requestFreeUpSpace
+                            )
+                        }
+                    }
+
+                    MainNavTab.BATCHES -> BatchesScreen(
+                        viewModel = viewModel,
+                        onOpenOnboarding = { viewModel.openOnboarding() }
+                    )
+
+                    MainNavTab.SETTINGS -> SettingsScreen(
+                        viewModel = viewModel,
+                        onOpenOnboarding = { viewModel.openOnboarding() },
+                        onRequestFreeUpSpace = requestFreeUpSpace
                     )
                 }
             }
         }
-    ) { padding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(bottom = padding.calculateBottomPadding())
+
+        // Overlay MediaViewerScreen so underlying Gallery / AlbumDetail stays mounted
+        AnimatedVisibility(
+            visible = viewerMediaId != null,
+            enter = fadeIn(),
+            exit = fadeOut()
         ) {
-            when (currentTab) {
-                MainNavTab.GALLERY -> GalleryScreen(
+            viewerMediaId?.let { id ->
+                MediaViewerScreen(
+                    initialMediaId = id,
                     viewModel = viewModel,
-                    hasMediaPermission = hasMediaPermission,
-                    onRequestMediaPermission = { permissionLauncher.launch(requiredMediaPermissions) },
-                    onOpenOnboarding = { viewModel.openOnboarding() },
-                    onOpenMedia = { mediaId -> viewModel.openViewer(mediaId) }
-                )
-
-                MainNavTab.ALBUMS -> AlbumsScreen(
-                    viewModel = viewModel,
-                    onNavigateToGallery = { viewModel.selectTab(MainNavTab.GALLERY) }
-                )
-
-                MainNavTab.BATCHES -> BatchesScreen(
-                    viewModel = viewModel,
-                    onOpenOnboarding = { viewModel.openOnboarding() }
-                )
-
-                MainNavTab.SETTINGS -> SettingsScreen(
-                    viewModel = viewModel,
-                    onOpenOnboarding = { viewModel.openOnboarding() },
-                    onRequestFreeUpSpace = { items ->
-                        val pendingIntent = viewModel.createFreeSpaceDeleteIntent(items)
-                        if (pendingIntent != null) {
-                            pendingFreeSpaceItems = items
-                            deleteRequestLauncher.launch(
-                                IntentSenderRequest.Builder(pendingIntent.intentSender).build()
-                            )
-                        } else {
-                            viewModel.freeSpaceLegacy(items)
-                        }
-                    }
+                    onBack = { viewModel.closeViewer() },
+                    onRequestFreeUpSpace = requestFreeUpSpace
                 )
             }
         }

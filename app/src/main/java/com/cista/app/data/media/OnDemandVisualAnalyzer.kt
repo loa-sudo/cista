@@ -9,9 +9,11 @@ import androidx.palette.graphics.Palette
 import com.cista.app.data.local.MediaDao
 import com.cista.app.data.local.MediaItemEntity
 import com.cista.app.data.local.MediaType
+import com.cista.app.data.local.VisualAnalysisUpdate
 import com.cista.app.domain.search.ColorClassifier
 import com.cista.app.domain.search.SpanishLabelTranslator
 import com.google.android.gms.tasks.Task
+import com.google.mlkit.common.sdkinternal.MlKitContext
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.label.ImageLabeling
 import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
@@ -40,6 +42,7 @@ data class VisualAnalysisProgress(
 /**
  * Strictly on-demand offline analyzer (never runs automatically to preserve battery).
  * Extracts dominant color via Palette and Spanish+English concepts via offline ML Kit Image Labeling.
+ * Writes results to Room in batches of 10 items to avoid redundant grid invalidations.
  */
 class OnDemandVisualAnalyzer(
     private val context: Context,
@@ -61,12 +64,14 @@ class OnDemandVisualAnalyzer(
             }
 
             _progress.value = VisualAnalysisProgress(isRunning = true, processed = 0, total = pending.size)
+            MlKitContext.initializeIfNeeded(context.applicationContext)
             val labeler = ImageLabeling.getClient(
                 ImageLabelerOptions.Builder()
                     .setConfidenceThreshold(0.58f)
                     .build()
             )
 
+            val pendingUpdates = ArrayList<VisualAnalysisUpdate>(DB_BATCH_SIZE)
             try {
                 pending.forEachIndexed { index, item ->
                     _progress.value = VisualAnalysisProgress(
@@ -80,25 +85,40 @@ class OnDemandVisualAnalyzer(
                         try {
                             val dominantColor = extractDominantColor(bitmap)
                             val labels = extractLabels(labeler, bitmap)
-                            mediaDao.updateVisualAnalysis(
-                                id = item.id,
-                                color = dominantColor,
-                                labelsCsv = labels.joinToString(","),
-                                analyzedAt = System.currentTimeMillis()
+                            pendingUpdates.add(
+                                VisualAnalysisUpdate(
+                                    id = item.id,
+                                    color = dominantColor,
+                                    labelsCsv = labels.joinToString(","),
+                                    analyzedAt = System.currentTimeMillis()
+                                )
                             )
                         } finally {
                             bitmap.recycle()
                         }
-                    } else {
-                        // Mark attempted even if cloud-only without cached thumb yet (skip null thumb so it can retry later)
-                        if (item.hasLocalCopy) {
-                            mediaDao.updateVisualAnalysis(item.id, null, "", System.currentTimeMillis())
-                        }
+                    } else if (item.hasLocalCopy) {
+                        pendingUpdates.add(
+                            VisualAnalysisUpdate(
+                                id = item.id,
+                                color = null,
+                                labelsCsv = "",
+                                analyzedAt = System.currentTimeMillis()
+                            )
+                        )
+                    }
+
+                    if (pendingUpdates.size >= DB_BATCH_SIZE) {
+                        mediaDao.updateVisualAnalysisBatch(pendingUpdates.toList())
+                        pendingUpdates.clear()
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } finally {
+                if (pendingUpdates.isNotEmpty()) {
+                    runCatching { mediaDao.updateVisualAnalysisBatch(pendingUpdates.toList()) }
+                    pendingUpdates.clear()
+                }
                 runCatching { labeler.close() }
                 _progress.value = VisualAnalysisProgress(isRunning = false)
             }
@@ -191,6 +211,10 @@ class OnDemandVisualAnalyzer(
         val scaled = Bitmap.createScaledBitmap(source, w, h, true)
         if (scaled != source) source.recycle()
         return scaled
+    }
+
+    companion object {
+        private const val DB_BATCH_SIZE = 10
     }
 }
 

@@ -1,12 +1,8 @@
 package com.cista.app.ui.settings
 
-import android.app.TimePickerDialog
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -20,24 +16,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.BatteryChargingFull
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CleaningServices
-import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.CloudSync
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Fingerprint
-import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.SettingsEthernet
-import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.ImageSearch
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PhotoSizeSelectLarge
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.SettingsEthernet
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.ViewCarousel
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -53,12 +49,15 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -67,18 +66,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cista.app.core.Formatters
+import com.cista.app.data.local.AlbumViewMode
 import com.cista.app.data.local.AppearanceMode
 import com.cista.app.data.local.CistaThemePreset
 import com.cista.app.data.local.MediaItemEntity
+import com.cista.app.data.local.TelegramConfig
 import com.cista.app.domain.batch.BackupScheduleWindow
 import com.cista.app.ui.CistaViewModel
-import com.cista.app.ui.theme.StatusBackedUp
+import com.cista.app.ui.components.ThemePreviewCard
+import com.cista.app.ui.theme.CistaMonoTextStyle
+import com.cista.app.ui.theme.CistaRadii
+import com.cista.app.ui.theme.CistaThemeDefaults
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -87,55 +91,69 @@ fun SettingsScreen(
     onOpenOnboarding: () -> Unit,
     onRequestFreeUpSpace: (List<MediaItemEntity>) -> Unit
 ) {
-    val context = LocalContext.current
-    val config by viewModel.config.collectAsState()
-    val freeable by viewModel.freeableMedia.collectAsState()
-    val deviceAlbums by viewModel.deviceAlbums.collectAsState()
-    val stats by viewModel.storageStats.collectAsState()
-    val allMedia by viewModel.allMedia.collectAsState()
-    val analyzedCount by viewModel.analyzedCount.collectAsState()
-    val analysisProgress by viewModel.visualAnalysisProgress.collectAsState()
+    val config by viewModel.config.collectAsStateWithLifecycle()
+    val freeable by viewModel.freeableMedia.collectAsStateWithLifecycle()
+    val deviceAlbums by viewModel.deviceAlbums.collectAsStateWithLifecycle()
+    val stats by viewModel.storageStats.collectAsStateWithLifecycle()
+    val allMedia by viewModel.allMedia.collectAsStateWithLifecycle()
+    val analyzedCount by viewModel.analyzedCount.collectAsStateWithLifecycle()
+    val analysisProgress by viewModel.visualAnalysisProgress.collectAsStateWithLifecycle()
+
+    val systemDark = isSystemInDarkTheme()
+    val darkPreview = when (config.appearanceMode) {
+        AppearanceMode.DARK -> true
+        AppearanceMode.LIGHT -> false
+        AppearanceMode.SYSTEM -> systemDark
+    }
 
     var showFreeSpaceDialog by remember { mutableStateOf(false) }
+    var editingStartTime by remember { mutableStateOf<Boolean?>(null) } // true=start, false=end
     var cacheBytes by remember { mutableLongStateOf(viewModel.previewCacheSizeBytes()) }
+    var hdPreviewBytes by remember { mutableLongStateOf(viewModel.hdPreviewsSizeBytes()) }
 
     val freeableBytes = remember(freeable) { freeable.sumOf { it.sizeBytes } }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(title = { Text("Ajustes", fontWeight = FontWeight.Bold) })
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                title = { Text("Ajustes", style = MaterialTheme.typography.headlineLarge) }
+            )
         }
     ) { padding ->
         LazyColumn(
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
-                top = padding.calculateTopPadding() + 8.dp,
+                top = padding.calculateTopPadding() + 4.dp,
                 bottom = 96.dp
             ),
             verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            // 1. Visual Storage Summary Card
+            // 1. Storage summary
             item {
                 Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+                    shape = RoundedCornerShape(CistaRadii.card),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Default.Storage, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Text("Resumen de almacenamiento", fontWeight = FontWeight.Bold)
+                            Icon(Icons.Rounded.Storage, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text("Resumen de almacenamiento", style = MaterialTheme.typography.titleMedium)
                         }
                         val totalFootprint = (stats.phoneBytes + stats.telegramBytes).coerceAtLeast(1L)
                         val backedUpRatio = (stats.telegramBytes.toFloat() / totalFootprint.toFloat()).coerceIn(0f, 1f)
                         LinearProgressIndicator(
                             progress = { backedUpRatio },
-                            modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp))
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -149,62 +167,41 @@ fun SettingsScreen(
                 }
             }
 
-            // 2. Appearance & 5 Theme Presets Card
+            // 2. Appearance & 7 WCAG-verified Theme Preview Cards
             item {
                 Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+                    shape = RoundedCornerShape(CistaRadii.card),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Default.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Text("Temas y apariencia", fontWeight = FontWeight.Bold)
+                            Icon(Icons.Rounded.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text("Temas y apariencia", style = MaterialTheme.typography.titleMedium)
                         }
 
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            CistaThemePreset.entries.forEach { preset ->
-                                val selected = config.themePreset == preset
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable { viewModel.setThemePreset(preset) }
-                                        .padding(6.dp)
+                        // 2-column theme swatch card grid
+                        val presets = CistaThemePreset.entries
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            presets.chunked(2).forEach { rowPresets ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(preset.previewHex))
-                                            .border(
-                                                width = if (selected) 3.dp else 1.dp,
-                                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                                shape = CircleShape
-                                            )
-                                    ) {
-                                        if (selected) {
-                                            Icon(
-                                                Icons.Default.Check,
-                                                contentDescription = preset.label,
-                                                tint = Color.White,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
+                                    rowPresets.forEach { preset ->
+                                        ThemePreviewCard(
+                                            preset = preset,
+                                            darkPreview = darkPreview || preset == CistaThemePreset.OLED_NIGHT && config.appearanceMode != AppearanceMode.LIGHT,
+                                            selected = config.themePreset == preset,
+                                            onClick = { viewModel.setThemePreset(preset) },
+                                            modifier = Modifier.weight(1f)
+                                        )
                                     }
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        preset.label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                                    )
+                                    if (rowPresets.size == 1) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
                                 }
                             }
                         }
@@ -237,16 +234,135 @@ fun SettingsScreen(
                                 }
                             }
                         }
+
+                        HorizontalDivider()
+
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Rounded.ViewCarousel, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text("Vista predeterminada de álbumes", style = MaterialTheme.typography.titleSmall)
+                        }
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            AlbumViewMode.entries.forEachIndexed { idx, mode ->
+                                SegmentedButton(
+                                    selected = config.albumDefaultViewMode == mode,
+                                    onClick = { viewModel.setAlbumDefaultViewMode(mode) },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, AlbumViewMode.entries.size)
+                                ) {
+                                    Text(mode.label)
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Textura sutil en Modo Mesa", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "Desactivada automáticamente en Noche OLED.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = config.mesaBackdropTextureEnabled,
+                                onCheckedChange = viewModel::setMesaBackdropTextureEnabled
+                            )
+                        }
                     }
                 }
             }
 
-            // 3. Scheduled Auto-Backup by Folders & Time Range Card
+            // 3. Persistent Cloud-Only HD Previews & LRU Budget
             item {
                 Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+                    shape = RoundedCornerShape(CistaRadii.card),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Rounded.PhotoSizeSelectLarge, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text("Vistas previas en la nube", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Guardar vista previa nítida (~900 px WebP)", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "Permite seguir viendo tus fotos con claridad aunque las borres del teléfono.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = config.hdCloudPreviewsEnabled,
+                                onCheckedChange = viewModel::setHdCloudPreviewsEnabled
+                            )
+                        }
+                        if (config.hdCloudPreviewsEnabled) {
+                            Column {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Límite para vistas previas HD", style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        "${config.hdPreviewBudgetMb} MB",
+                                        style = CistaMonoTextStyle,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Slider(
+                                    value = config.hdPreviewBudgetMb.toFloat(),
+                                    onValueChange = { viewModel.setHdPreviewBudgetMb(it.roundToInt()) },
+                                    valueRange = TelegramConfig.MIN_HD_PREVIEW_BUDGET_MB.toFloat()..TelegramConfig.MAX_HD_PREVIEW_BUDGET_MB.toFloat(),
+                                    steps = 7
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "HD: ${Formatters.formatBytes(hdPreviewBytes)} · Caché: ${Formatters.formatBytes(cacheBytes)}",
+                                style = CistaMonoTextStyle,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                TextButton(
+                                    enabled = hdPreviewBytes > 0L,
+                                    onClick = {
+                                        viewModel.clearHdPreviews()
+                                        hdPreviewBytes = 0L
+                                    }
+                                ) { Text("Limpiar HD") }
+                                TextButton(
+                                    enabled = cacheBytes > 0L,
+                                    onClick = {
+                                        viewModel.clearPreviewCache()
+                                        cacheBytes = 0L
+                                    }
+                                ) { Text("Limpiar caché") }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Scheduled Auto-Backup by Folders & Compose M3 TimePicker
+            item {
+                Card(
+                    shape = RoundedCornerShape(CistaRadii.card),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -262,12 +378,12 @@ fun SettingsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Icon(Icons.Default.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Icon(Icons.Rounded.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 Column {
-                                    Text("Respaldo automático programado", fontWeight = FontWeight.Bold)
+                                    Text("Respaldo automático", style = MaterialTheme.typography.titleMedium)
                                     Text(
                                         "Retoma automáticamente donde quedó si se interrumpe.",
-                                        style = MaterialTheme.typography.labelMedium,
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
@@ -286,22 +402,20 @@ fun SettingsScreen(
 
                         if (config.autoBackupWifiEnabled) {
                             HorizontalDivider()
-
-                            // Time range toggle & pickers
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("Limitar a una franja horaria", fontWeight = FontWeight.Medium)
+                                    Text("Franja horaria", style = MaterialTheme.typography.bodyMedium)
                                     Text(
                                         if (config.autoBackupScheduleEnabled) {
-                                            "Activo de ${BackupScheduleWindow.formatMinutes(config.autoBackupStartMinutes)} a ${BackupScheduleWindow.formatMinutes(config.autoBackupEndMinutes)}. Al llegar la hora fin termina el archivo en curso y pausa el resto."
+                                            "De ${BackupScheduleWindow.formatMinutes(config.autoBackupStartMinutes)} a ${BackupScheduleWindow.formatMinutes(config.autoBackupEndMinutes)}."
                                         } else {
                                             "Activo a cualquier hora del día."
                                         },
-                                        style = MaterialTheme.typography.labelMedium,
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
@@ -319,29 +433,13 @@ fun SettingsScreen(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     OutlinedButton(
-                                        onClick = {
-                                            val h = config.autoBackupStartMinutes / 60
-                                            val m = config.autoBackupStartMinutes % 60
-                                            TimePickerDialog(context, { _, hour, min ->
-                                                viewModel.updateAutoBackupSettings {
-                                                    it.copy(autoBackupStartMinutes = hour * 60 + min)
-                                                }
-                                            }, h, m, true).show()
-                                        },
+                                        onClick = { editingStartTime = true },
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         Text("Desde: ${BackupScheduleWindow.formatMinutes(config.autoBackupStartMinutes)}")
                                     }
                                     OutlinedButton(
-                                        onClick = {
-                                            val h = config.autoBackupEndMinutes / 60
-                                            val m = config.autoBackupEndMinutes % 60
-                                            TimePickerDialog(context, { _, hour, min ->
-                                                viewModel.updateAutoBackupSettings {
-                                                    it.copy(autoBackupEndMinutes = hour * 60 + min)
-                                                }
-                                            }, h, m, true).show()
-                                        },
+                                        onClick = { editingStartTime = false },
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         Text("Hasta: ${BackupScheduleWindow.formatMinutes(config.autoBackupEndMinutes)}")
@@ -349,14 +447,13 @@ fun SettingsScreen(
                                 }
                             }
 
-                            // Conditions: Wi-Fi only & Charging only
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Icon(Icons.Default.Wifi, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Rounded.Wifi, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Text("Solo con conexión Wi-Fi")
                                 }
                                 Switch(
@@ -373,7 +470,7 @@ fun SettingsScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Icon(Icons.Default.BatteryChargingFull, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Rounded.BatteryChargingFull, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Text("Solo mientras el teléfono carga")
                                 }
                                 Switch(
@@ -384,14 +481,13 @@ fun SettingsScreen(
                                 )
                             }
 
-                            // Exact folder selection for automatic backups
                             if (deviceAlbums.isNotEmpty()) {
-                                Text("Carpetas a respaldar automáticamente", fontWeight = FontWeight.Medium)
+                                Text("Carpetas incluidas", style = MaterialTheme.typography.titleSmall)
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     FilterChip(
                                         selected = config.autoBackupFolders.isEmpty(),
                                         onClick = viewModel::clearAutoBackupFolders,
-                                        label = { Text("Todas las carpetas") }
+                                        label = { Text("Todas") }
                                     )
                                     deviceAlbums.take(14).forEach { folder ->
                                         FilterChip(
@@ -407,12 +503,11 @@ fun SettingsScreen(
                 }
             }
 
-            // 4. Telegram Connection Card
+            // 5. Telegram Connection Card
             item {
                 Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+                    shape = RoundedCornerShape(CistaRadii.card),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -423,20 +518,21 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Icon(
-                                if (config.isConfigured) Icons.Default.CloudDone else Icons.Default.CloudOff,
+                                if (config.isConfigured) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
                                 contentDescription = null,
-                                tint = if (config.isConfigured) StatusBackedUp else MaterialTheme.colorScheme.onSurfaceVariant
+                                tint = if (config.isConfigured) CistaThemeDefaults.colors.statusBackedUpFg
+                                else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     if (config.isConfigured) "Conectado a Telegram" else "Telegram no configurado",
-                                    fontWeight = FontWeight.Bold
+                                    style = MaterialTheme.typography.titleMedium
                                 )
                                 if (config.isConfigured) {
                                     Text(
                                         "@${config.botUsername} → ${config.chatTitle}" +
                                             (config.selectedTopicName?.let { " · #$it" } ?: ""),
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
@@ -446,7 +542,7 @@ fun SettingsScreen(
                         if (config.lastIndexSyncAt != null) {
                             Text(
                                 "Último índice fijado: ${Formatters.formatTimestamp(config.lastIndexSyncAt!!)}",
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -459,7 +555,7 @@ fun SettingsScreen(
                                 },
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Icon(Icons.Default.SettingsEthernet, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.SettingsEthernet, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(if (config.isConfigured) "Configurar" else "Conectar")
                             }
@@ -468,7 +564,7 @@ fun SettingsScreen(
                                     onClick = viewModel::syncIndexNow,
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Icon(Icons.Default.CloudSync, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text("Fijar índice")
                                 }
@@ -477,7 +573,7 @@ fun SettingsScreen(
 
                         if (config.isConfigured) {
                             TextButton(onClick = viewModel::restoreIndexNow) {
-                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Restaurar catálogo desde el mensaje fijado")
                             }
@@ -486,10 +582,10 @@ fun SettingsScreen(
                 }
             }
 
-            // 5. Free Up Space Card
+            // 6. Free Up Space Card
             item {
                 Card(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(CistaRadii.card),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
                 ) {
                     Column(
@@ -497,49 +593,50 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Default.CleaningServices, contentDescription = null)
-                            Text("Liberar espacio del teléfono", fontWeight = FontWeight.Bold)
+                            Icon(Icons.Rounded.CleaningServices, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                            Text("Liberar espacio del teléfono", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
                         }
                         Text(
                             if (freeable.isEmpty()) {
-                                "No hay copias locales pendientes de liberar. Solo se incluyen fotos y videos ya verificados en Telegram."
+                                "Solo se incluyen fotos y videos ya verificados en Telegram."
                             } else {
-                                "Puedes liberar ${Formatters.formatBytes(freeableBytes)} borrando del teléfono ${freeable.size} foto(s)/video(s) ya verificados en Telegram."
+                                "Puedes liberar ${Formatters.formatBytes(freeableBytes)} borrando ${freeable.size} copia(s) local(es) ya verificadas en Telegram."
                             },
-                            style = MaterialTheme.typography.bodyMedium
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                         Button(
                             enabled = freeable.isNotEmpty(),
                             onClick = { showFreeSpaceDialog = true },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Liberar ${Formatters.formatBytes(freeableBytes)} ahora")
+                            Text("Liberar ${Formatters.formatBytes(freeableBytes)}")
                         }
                     }
                 }
             }
 
-            // 6. On-demand Offline Visual Search Analyzer Card
+            // 7. On-demand Visual Analyzer
             item {
                 Card(
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                    shape = RoundedCornerShape(CistaRadii.card),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Text("Búsqueda por color y reconocimiento visual", fontWeight = FontWeight.SemiBold)
+                            Icon(Icons.Rounded.ImageSearch, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text("Búsqueda por color y reconocimiento visual", style = MaterialTheme.typography.titleSmall)
                         }
                         Text(
                             text = if (analysisProgress.isRunning) {
                                 "Analizando ${analysisProgress.processed}/${analysisProgress.total}…"
                             } else {
-                                "Analizadas $analyzedCount de ${allMedia.size} fotos/videos (100% offline, solo bajo demanda)."
+                                "Analizadas $analyzedCount de ${allMedia.size} fotos/videos (100% sin conexión)."
                             },
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         if (analysisProgress.isRunning) {
@@ -558,12 +655,12 @@ fun SettingsScreen(
                 }
             }
 
-            // 7. Privacy toggles
+            // 8. Privacy toggles
             item {
                 SettingsToggleRow(
-                    icon = Icons.Default.LocationOn,
+                    icon = Icons.Rounded.LocationOn,
                     title = "Incluir coordenadas GPS en Telegram",
-                    subtitle = "Desactivado por defecto para proteger tu privacidad al subir fotos.",
+                    subtitle = "Desactivado por defecto para proteger tu privacidad.",
                     checked = config.includeGpsInCaption,
                     onCheckedChange = viewModel::setIncludeGps
                 )
@@ -571,44 +668,41 @@ fun SettingsScreen(
 
             item {
                 SettingsToggleRow(
-                    icon = Icons.Default.Fingerprint,
+                    icon = Icons.Rounded.Fingerprint,
                     title = "Bloqueo con huella o PIN",
-                    subtitle = "Pide tu huella, rostro o PIN del teléfono al abrir Cista.",
+                    subtitle = "Solicita verificación del teléfono al abrir Cista.",
                     checked = config.biometricLockEnabled,
                     onCheckedChange = viewModel::setBiometricLock
                 )
             }
-
-            // 8. Local preview cache
-            item {
-                Card(
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp).fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Caché de vistas previas", fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "Ocupa ${Formatters.formatBytes(cacheBytes)} en este dispositivo.",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        OutlinedButton(
-                            enabled = cacheBytes > 0L,
-                            onClick = {
-                                viewModel.clearPreviewCache()
-                                cacheBytes = viewModel.previewCacheSizeBytes()
-                            }
-                        ) { Text("Limpiar") }
-                    }
-                }
-            }
         }
+    }
+
+    editingStartTime?.let { isStart ->
+        val initialMinutes = if (isStart) config.autoBackupStartMinutes else config.autoBackupEndMinutes
+        val pickerState = rememberTimePickerState(
+            initialHour = initialMinutes / 60,
+            initialMinute = initialMinutes % 60,
+            is24Hour = true
+        )
+        AlertDialog(
+            onDismissRequest = { editingStartTime = null },
+            title = { Text(if (isStart) "Hora de inicio" else "Hora de fin") },
+            text = { TimePicker(state = pickerState) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val minutes = pickerState.hour * 60 + pickerState.minute
+                    viewModel.updateAutoBackupSettings {
+                        if (isStart) it.copy(autoBackupStartMinutes = minutes)
+                        else it.copy(autoBackupEndMinutes = minutes)
+                    }
+                    editingStartTime = null
+                }) { Text("Aceptar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingStartTime = null }) { Text("Cancelar") }
+            }
+        )
     }
 
     if (showFreeSpaceDialog) {
@@ -617,7 +711,8 @@ fun SettingsScreen(
             title = { Text("¿Liberar ${Formatters.formatBytes(freeableBytes)}?") },
             text = {
                 Text(
-                    "Se eliminarán de este teléfono únicamente los ${freeable.size} archivos ya verificados en Telegram. Seguirás viéndolos en tu galería de Cista. con el ícono de nube y podrás descargarlos cuando quieras.\n\nAndroid te pedirá una confirmación final de seguridad."
+                    "Se eliminarán del teléfono los ${freeable.size} archivos ya verificados en Telegram. " +
+                        "Seguirás viéndolos como vistas previas en Cista. y podrás descargarlos cuando quieras."
                 )
             },
             confirmButton = {
@@ -638,9 +733,9 @@ fun SettingsScreen(
 @Composable
 private fun StatColumn(title: String, primaryValue: String, subValue: String) {
     Column {
-        Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(primaryValue, fontWeight = FontWeight.Bold)
-        Text(subValue, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(primaryValue, style = CistaMonoTextStyle.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface)
+        Text(subValue, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -653,20 +748,22 @@ private fun SettingsToggleRow(
     onCheckedChange: (Boolean) -> Unit
 ) {
     Card(
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+        shape = RoundedCornerShape(CistaRadii.card),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
     ) {
         Row(
-            modifier = Modifier.padding(14.dp).fillMaxWidth(),
+            modifier = Modifier
+                .padding(14.dp)
+                .fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
             Column(modifier = Modifier.weight(1f)) {
-                Text(title, fontWeight = FontWeight.SemiBold)
+                Text(title, style = MaterialTheme.typography.titleSmall)
                 Spacer(modifier = Modifier.height(2.dp))
-                Text(subtitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Switch(checked = checked, onCheckedChange = onCheckedChange)
         }

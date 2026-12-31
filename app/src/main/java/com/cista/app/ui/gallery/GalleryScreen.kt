@@ -1,7 +1,9 @@
 package com.cista.app.ui.gallery
 
+import android.content.ClipData
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -36,27 +39,31 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.Collections
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Eco
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FilterList
-import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SelectAll
-import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Collections
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.ImageSearch
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -71,10 +78,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -87,11 +95,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import com.cista.app.R
-import com.cista.app.core.Formatters
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cista.app.data.local.DominantColorBucket
 import com.cista.app.data.local.DsiMark
 import com.cista.app.data.local.MediaItemEntity
@@ -99,12 +108,15 @@ import com.cista.app.domain.search.DateFilterPreset
 import com.cista.app.domain.search.SizeFilterPreset
 import com.cista.app.ui.CistaViewModel
 import com.cista.app.ui.QuickGalleryChip
+import com.cista.app.ui.components.CistaDragonflyMark
+import com.cista.app.ui.components.CistaIcons
 import com.cista.app.ui.components.MediaThumbCard
-import com.cista.app.ui.theme.DsiCloverColor
-import com.cista.app.ui.theme.DsiHeartColor
-import com.cista.app.ui.theme.DsiStarColor
+import com.cista.app.ui.theme.CistaRadii
+import com.cista.app.ui.theme.CistaThemeDefaults
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -113,30 +125,37 @@ fun GalleryScreen(
     hasMediaPermission: Boolean,
     onRequestMediaPermission: () -> Unit,
     onOpenOnboarding: () -> Unit,
-    onOpenMedia: (String) -> Unit
+    onOpenMedia: (String) -> Unit,
+    onRequestFreeUpSpace: (List<MediaItemEntity>) -> Unit = {}
 ) {
-    val items by viewModel.filteredMedia.collectAsState()
-    val allMedia by viewModel.allMedia.collectAsState()
-    val quickChip by viewModel.quickChip.collectAsState()
-    val advFilters by viewModel.advancedFilters.collectAsState()
-    val showSearch by viewModel.showSearchBar.collectAsState()
-    val selectedIds by viewModel.selectedIds.collectAsState()
-    val isScanning by viewModel.isScanning.collectAsState()
-    val config by viewModel.config.collectAsState()
-    val activeBucket by viewModel.activeBucketFilter.collectAsState()
-    val activeVirtualAlbumId by viewModel.activeVirtualAlbumId.collectAsState()
-    val virtualAlbums by viewModel.virtualAlbums.collectAsState()
-    val availableFormats by viewModel.availableFormats.collectAsState()
-    val analyzedCount by viewModel.analyzedCount.collectAsState()
-    val analysisProgress by viewModel.visualAnalysisProgress.collectAsState()
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val ext = CistaThemeDefaults.colors
+
+    val items by viewModel.filteredMedia.collectAsStateWithLifecycle()
+    val gallerySections by viewModel.gallerySections.collectAsStateWithLifecycle()
+    val allMedia by viewModel.allMedia.collectAsStateWithLifecycle()
+    val quickChip by viewModel.quickChip.collectAsStateWithLifecycle()
+    val advFilters by viewModel.advancedFilters.collectAsStateWithLifecycle()
+    val searchQueryInput by viewModel.searchQueryInput.collectAsStateWithLifecycle()
+    val showSearch by viewModel.showSearchBar.collectAsStateWithLifecycle()
+    val selectedIds by viewModel.selectedIds.collectAsStateWithLifecycle()
+    val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
+    val config by viewModel.config.collectAsStateWithLifecycle()
+    val virtualAlbums by viewModel.virtualAlbums.collectAsStateWithLifecycle()
+    val availableFormats by viewModel.availableFormats.collectAsStateWithLifecycle()
+    val analyzedCount by viewModel.analyzedCount.collectAsStateWithLifecycle()
+    val analysisProgress by viewModel.visualAnalysisProgress.collectAsStateWithLifecycle()
 
     var showFiltersSheet by remember { mutableStateOf(false) }
     var showAddToAlbumDialog by remember { mutableStateOf(false) }
+    var showSelectionMenu by remember { mutableStateOf(false) }
     var showZoomBadge by remember { mutableStateOf(false) }
     var isFastScrolling by remember { mutableStateOf(false) }
     var fastScrollLabel by remember { mutableStateOf("") }
     var fastScrollTrackHeight by remember { mutableFloatStateOf(1f) }
-    var fastScrollThumbFraction by remember { mutableFloatStateOf(0f) }
+    var dragThumbFraction by remember { mutableFloatStateOf(0f) }
+    var scrollJob by remember { mutableStateOf<Job?>(null) }
 
     val selectionMode = selectedIds.isNotEmpty()
     val columns = config.gridColumns.coerceIn(2, 5)
@@ -147,7 +166,6 @@ fun GalleryScreen(
         initialFirstVisibleItemScrollOffset = viewModel.savedGalleryScrollOffset
     )
 
-    // Continuously persist scroll offset so returning from viewer or minimizing never loses place
     DisposableEffect(gridState) {
         onDispose {
             viewModel.savedGalleryScrollIndex = gridState.firstVisibleItemIndex
@@ -162,108 +180,177 @@ fun GalleryScreen(
         }
     }
 
-    val albumScopeTitle = remember(activeBucket, activeVirtualAlbumId, virtualAlbums) {
-        when {
-            activeBucket != null -> activeBucket
-            activeVirtualAlbumId != null -> virtualAlbums.firstOrNull { it.id == activeVirtualAlbumId }?.name ?: "Colección"
-            else -> null
-        }
-    }
-
-    val groupedByDate = remember(items) {
-        items.groupBy { Formatters.formatDateSectionHeader(it.dateTaken) }
-    }
-
-    // Flat index -> section title mapping for fast-scroll date bubble
-    val flatGridLabels = remember(groupedByDate) {
-        buildList {
-            groupedByDate.forEach { (section, sectionItems) ->
-                add(section)
-                repeat(sectionItems.size) { add(section) }
+    val flatGridLabels = remember(gallerySections) {
+        buildList(capacity = gallerySections.sumOf { it.items.size + 1 }) {
+            gallerySections.forEach { section ->
+                add(section.header)
+                repeat(section.items.size) { add(section.header) }
             }
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    val thumbFraction by remember(flatGridLabels.size) {
+        derivedStateOf {
+            if (isFastScrolling) {
+                dragThumbFraction
+            } else {
+                val total = (flatGridLabels.size - 1).coerceAtLeast(1)
+                (gridState.firstVisibleItemIndex.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+            }
+        }
+    }
+
+    val selectedMediaList = remember(items, selectedIds) {
+        if (selectedIds.isEmpty()) emptyList() else items.filter { it.id in selectedIds }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
         if (selectionMode) {
+            // Compact selection bar sized cleanly for 360dp phones
             TopAppBar(
-                title = { Text("${selectedIds.size} sel.", fontWeight = FontWeight.SemiBold) },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                ),
+                title = { Text("${selectedIds.size} sel.", style = MaterialTheme.typography.titleMedium) },
                 navigationIcon = {
                     IconButton(onClick = viewModel::clearSelection) {
-                        Icon(Icons.Default.Close, contentDescription = "Cancelar selección")
+                        Icon(Icons.Rounded.Close, contentDescription = "Cancelar selección")
                     }
                 },
                 actions = {
-                    IconButton(onClick = { viewModel.applyDsiMarkToSelected(DsiMark.HEART) }) {
-                        Icon(Icons.Default.Favorite, contentDescription = "Marcar Corazón", tint = DsiHeartColor)
-                    }
-                    IconButton(onClick = { viewModel.applyDsiMarkToSelected(DsiMark.CLOVER) }) {
-                        Icon(Icons.Default.Eco, contentDescription = "Marcar Trébol", tint = DsiCloverColor)
-                    }
-                    IconButton(onClick = { viewModel.applyDsiMarkToSelected(DsiMark.STAR) }) {
-                        Icon(Icons.Default.Star, contentDescription = "Marcar Estrella", tint = DsiStarColor)
-                    }
                     IconButton(onClick = { viewModel.enqueueSelectedUploadBatch() }) {
-                        Icon(Icons.Default.CloudUpload, contentDescription = "Respaldar lote")
+                        Icon(Icons.Rounded.CloudUpload, contentDescription = "Subir a Telegram")
                     }
                     IconButton(onClick = { showAddToAlbumDialog = true }) {
-                        Icon(Icons.Default.Collections, contentDescription = "Añadir a colección")
+                        Icon(Icons.Rounded.Collections, contentDescription = "Añadir a colección")
                     }
                     IconButton(onClick = { viewModel.moveToTrash(selectedIds.toList()) }) {
-                        Icon(Icons.Default.DeleteOutline, contentDescription = "Mover a papelera")
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Mover a papelera")
+                    }
+                    Box {
+                        IconButton(onClick = { showSelectionMenu = true }) {
+                            Icon(Icons.Rounded.MoreVert, contentDescription = "Más acciones")
+                        }
+                        DropdownMenu(
+                            expanded = showSelectionMenu,
+                            onDismissRequest = { showSelectionMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Descargar seleccionados") },
+                                leadingIcon = { Icon(Icons.Rounded.CloudDownload, contentDescription = null) },
+                                onClick = {
+                                    showSelectionMenu = false
+                                    viewModel.enqueueSelectedDownloadBatch()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Compartir") },
+                                leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                                onClick = {
+                                    showSelectionMenu = false
+                                    val uris = selectedMediaList.mapNotNull { it.localUri?.let(Uri::parse) }
+                                    if (uris.isEmpty()) {
+                                        viewModel.showMessage("Primero descarga los archivos de la nube para compartirlos.")
+                                    } else {
+                                        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                                            type = "*/*"
+                                            putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                                            val clip = ClipData.newRawUri("Cista", uris.first())
+                                            uris.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
+                                            clipData = clip
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        runCatching { context.startActivity(Intent.createChooser(intent, "Compartir")) }
+                                    }
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Liberar espacio local") },
+                                leadingIcon = { Icon(Icons.Rounded.CleaningServices, contentDescription = null) },
+                                onClick = {
+                                    showSelectionMenu = false
+                                    val freeable = selectedMediaList.filter { it.hasLocalCopy && it.isInCloud && it.verifiedAt != null }
+                                    if (freeable.isEmpty()) {
+                                        viewModel.showMessage("Ninguno de los seleccionados está verificado en Telegram.")
+                                    } else {
+                                        onRequestFreeUpSpace(freeable)
+                                    }
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Marcar Corazón") },
+                                leadingIcon = { Icon(Icons.Rounded.Favorite, contentDescription = null, tint = ext.dsiHeart) },
+                                onClick = {
+                                    showSelectionMenu = false
+                                    viewModel.applyDsiMarkToSelected(DsiMark.HEART)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Marcar Trébol") },
+                                leadingIcon = { Icon(CistaIcons.CloverFilled, contentDescription = null, tint = ext.dsiClover) },
+                                onClick = {
+                                    showSelectionMenu = false
+                                    viewModel.applyDsiMarkToSelected(DsiMark.CLOVER)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Marcar Estrella") },
+                                leadingIcon = { Icon(Icons.Rounded.Star, contentDescription = null, tint = ext.dsiStar) },
+                                onClick = {
+                                    showSelectionMenu = false
+                                    viewModel.applyDsiMarkToSelected(DsiMark.STAR)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Quitar marca") },
+                                onClick = {
+                                    showSelectionMenu = false
+                                    viewModel.applyDsiMarkToSelected(DsiMark.NONE)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Seleccionar visibles (${items.size})") },
+                                leadingIcon = { Icon(Icons.Rounded.SelectAll, contentDescription = null) },
+                                onClick = {
+                                    showSelectionMenu = false
+                                    viewModel.selectAllVisible()
+                                }
+                            )
+                        }
                     }
                 }
             )
-            // Compact helper row for select all / clear marks
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(onClick = viewModel::selectAllVisible) {
-                    Icon(Icons.Default.SelectAll, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Seleccionar visibles (${items.size})")
-                }
-                TextButton(onClick = { viewModel.applyDsiMarkToSelected(DsiMark.NONE) }) {
-                    Text("Quitar marca DSi")
-                }
-            }
         } else {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                ),
                 title = {
-                    if (albumScopeTitle != null) {
-                        Text(albumScopeTitle, fontWeight = FontWeight.Bold)
-                    } else {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_cista_dragonfly),
-                                contentDescription = "Logo de Cista.",
-                                modifier = Modifier.size(30.dp)
-                            )
-                            Text(
-                                text = "Cista.",
-                                style = MaterialTheme.typography.headlineLarge,
-                                color = MaterialTheme.colorScheme.onBackground
-                            )
-                        }
-                    }
-                },
-                navigationIcon = {
-                    if (albumScopeTitle != null) {
-                        IconButton(onClick = viewModel::clearAlbumScope) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver")
-                        }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CistaDragonflyMark(
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(30.dp)
+                        )
+                        Text(
+                            text = "Cista.",
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
                     }
                 },
                 actions = {
                     IconButton(onClick = { viewModel.setShowSearchBar(!showSearch) }) {
-                        Icon(if (showSearch) Icons.Default.Close else Icons.Default.Search, contentDescription = "Buscar")
+                        Icon(
+                            if (showSearch) Icons.Rounded.Close else Icons.Rounded.Search,
+                            contentDescription = "Buscar"
+                        )
                     }
                     IconButton(onClick = { showFiltersSheet = true }) {
                         BadgedBox(
@@ -273,11 +360,11 @@ fun GalleryScreen(
                                 }
                             }
                         ) {
-                            Icon(Icons.Default.FilterList, contentDescription = "Filtros avanzados")
+                            Icon(Icons.Rounded.FilterList, contentDescription = "Filtros avanzados")
                         }
                     }
                     IconButton(onClick = viewModel::refreshDeviceGallery) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Actualizar galería")
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Actualizar galería")
                     }
                 }
             )
@@ -296,15 +383,15 @@ fun GalleryScreen(
 
         AnimatedVisibility(visible = showSearch) {
             OutlinedTextField(
-                value = advFilters.query,
+                value = searchQueryInput,
                 onValueChange = viewModel::setSearchQuery,
-                placeholder = { Text("Buscar archivo, cámara, color, etiqueta o escena (ej. playa, perro)…") },
+                placeholder = { Text("Buscar archivo, cámara, color, etiqueta o escena…") },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(CistaRadii.card),
                 trailingIcon = {
-                    if (advFilters.query.isNotEmpty()) {
+                    if (searchQueryInput.isNotEmpty()) {
                         IconButton(onClick = { viewModel.setSearchQuery("") }) {
-                            Icon(Icons.Default.Close, contentDescription = "Limpiar búsqueda")
+                            Icon(Icons.Rounded.Close, contentDescription = "Limpiar búsqueda")
                         }
                     }
                 },
@@ -317,7 +404,7 @@ fun GalleryScreen(
         if (!config.isConfigured) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(CistaRadii.card),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp)
@@ -328,10 +415,15 @@ fun GalleryScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Conecta tu respaldo en Telegram", fontWeight = FontWeight.SemiBold)
                         Text(
-                            "Configura tu bot privado en 3 pasos sencillos para empezar a subir lotes.",
-                            style = MaterialTheme.typography.bodyMedium
+                            "Conecta tu respaldo en Telegram",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Text(
+                            "Configura tu bot privado en 3 pasos sencillos.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                     }
                     Spacer(modifier = Modifier.width(8.dp))
@@ -344,8 +436,8 @@ fun GalleryScreen(
 
         if (!hasMediaPermission) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                shape = RoundedCornerShape(CistaRadii.card),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp)
@@ -354,19 +446,20 @@ fun GalleryScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Permiso de galería necesario", fontWeight = FontWeight.SemiBold)
+                    Text("Permiso de galería necesario", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "Para mostrar tus fotos y videos del teléfono junto a tus respaldos de Telegram, concede acceso a la galería.",
-                        style = MaterialTheme.typography.bodyMedium
+                        "Concede acceso para mostrar tus fotos y videos del teléfono junto a tus respaldos de Telegram.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Button(onClick = onRequestMediaPermission) {
-                        Text("Permitir acceso a fotos y videos")
+                        Text("Permitir acceso")
                     }
                 }
             }
         }
 
-        // Quick chips including Nintendo DSi marks
+        // Vector-only quick chips including Nintendo DSi marks
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -375,12 +468,24 @@ fun GalleryScreen(
                 FilterChip(
                     selected = quickChip == chip,
                     onClick = { viewModel.setQuickChip(chip) },
-                    label = { Text(chip.label) }
+                    leadingIcon = when (chip) {
+                        QuickGalleryChip.HEART -> {
+                            { Icon(Icons.Rounded.Favorite, contentDescription = null, tint = ext.dsiHeart, modifier = Modifier.size(16.dp)) }
+                        }
+                        QuickGalleryChip.CLOVER -> {
+                            { Icon(CistaIcons.CloverFilled, contentDescription = null, tint = ext.dsiClover, modifier = Modifier.size(16.dp)) }
+                        }
+                        QuickGalleryChip.STAR -> {
+                            { Icon(Icons.Rounded.Star, contentDescription = null, tint = ext.dsiStar, modifier = Modifier.size(16.dp)) }
+                        }
+                        else -> null
+                    },
+                    label = { Text(chip.label) },
+                    shape = RoundedCornerShape(CistaRadii.pill)
                 )
             }
         }
 
-        // Active advanced filters summary strip
         if (advFilters.activeFilterCount > 0) {
             Row(
                 modifier = Modifier
@@ -390,19 +495,21 @@ fun GalleryScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "${advFilters.activeFilterCount} filtro(s) activo(s) · ${items.size} resultado(s)",
+                    text = "${advFilters.activeFilterCount} filtro(s) · ${items.size} resultado(s)",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
                 TextButton(onClick = viewModel::clearAllFilters) {
-                    Text("Limpiar filtros")
+                    Text("Limpiar")
                 }
             }
         }
 
-        if (items.isEmpty()) {
+        if (gallerySections.isEmpty()) {
             Box(
-                modifier = Modifier.fillMaxSize().padding(32.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(32.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Column(
@@ -410,14 +517,14 @@ fun GalleryScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(
-                        Icons.Default.PhotoLibrary,
+                        Icons.Rounded.PhotoLibrary,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(48.dp)
                     )
                     Text("No hay fotos ni videos con estos filtros", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Prueba quitando algún filtro o pulsa Actualizar para refrescar tu galería.",
+                        "Prueba quitando algún filtro o pulsa Actualizar.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -433,7 +540,6 @@ fun GalleryScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(columns) {
-                        // Two-finger pinch-to-zoom between 2..5 columns without interfering with 1-finger scroll
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
                             var cumulativeZoom = 1f
@@ -462,17 +568,27 @@ fun GalleryScreen(
                         }
                     }
             ) {
+                val thumbPx = when (columns) {
+                    2 -> 540
+                    3 -> 360
+                    4 -> 270
+                    else -> 220
+                }
                 LazyVerticalGrid(
                     state = gridState,
                     columns = GridCells.Fixed(columns),
-                    contentPadding = PaddingValues(start = 10.dp, end = 20.dp, bottom = 96.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    contentPadding = PaddingValues(start = 10.dp, end = 22.dp, bottom = 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    groupedByDate.forEach { (sectionTitle, sectionItems) ->
-                        item(key = "header_$sectionTitle", span = { GridItemSpan(columns) }) {
-                            val sectionIds = remember(sectionItems) { sectionItems.map { it.id } }
+                    gallerySections.forEach { section ->
+                        item(
+                            key = "header_${section.dateKey}",
+                            span = { GridItemSpan(columns) },
+                            contentType = "date_header"
+                        ) {
+                            val sectionIds = remember(section.items) { section.items.map { it.id } }
                             val allInSectionSelected = sectionIds.isNotEmpty() && sectionIds.all { it in selectedIds }
                             Row(
                                 modifier = Modifier
@@ -482,26 +598,31 @@ fun GalleryScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = sectionTitle,
-                                    style = MaterialTheme.typography.titleMedium
+                                    text = section.header,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onBackground
                                 )
                                 TextButton(
                                     onClick = { viewModel.toggleSelectGroup(sectionIds) },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                 ) {
                                     Text(
-                                        text = if (allInSectionSelected) "Quitar (${sectionItems.size})" else "Seleccionar",
+                                        text = if (allInSectionSelected) "Quitar (${section.items.size})" else "Seleccionar",
                                         style = MaterialTheme.typography.labelMedium
                                     )
                                 }
                             }
                         }
-                        items(sectionItems, key = { it.id }) { media: MediaItemEntity ->
-                            val isSelected = media.id in selectedIds
+                        items(
+                            items = section.items,
+                            key = { it.id },
+                            contentType = { "media_thumb" }
+                        ) { media ->
                             MediaThumbCard(
                                 item = media,
-                                isSelected = isSelected,
+                                isSelected = media.id in selectedIds,
                                 selectionMode = selectionMode,
+                                thumbTargetPx = thumbPx,
                                 onClick = {
                                     if (selectionMode) {
                                         viewModel.toggleSelection(media.id)
@@ -511,82 +632,102 @@ fun GalleryScreen(
                                         onOpenMedia(media.id)
                                     }
                                 },
-                                onLongClick = { viewModel.toggleSelection(media.id) },
-                                onRequestCloudThumb = { viewModel.ensureCloudThumbnail(media) }
+                                onLongClick = { viewModel.toggleSelection(media.id) }
                             )
                         }
                     }
                 }
 
-                // Right-edge Fast-Scroll bar with floating Month/Year bubble
+                // Real moving Fast-Scroll thumb + tracking date bubble with conflated scroll Job
                 if (flatGridLabels.size > 18) {
+                    val thumbHeightPx = with(density) { 44.dp.toPx() }
+                    val usableTrackPx = (fastScrollTrackHeight - thumbHeightPx).coerceAtLeast(1f)
+                    val thumbOffsetY = (thumbFraction * usableTrackPx).roundToInt()
+
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
                             .fillMaxHeight()
                             .width(28.dp)
-                            .padding(vertical = 24.dp)
+                            .padding(vertical = 20.dp)
                             .onSizeChanged { fastScrollTrackHeight = it.height.toFloat().coerceAtLeast(1f) }
                             .pointerInput(flatGridLabels) {
                                 detectVerticalDragGestures(
                                     onDragStart = { offset ->
                                         isFastScrolling = true
                                         val frac = (offset.y / fastScrollTrackHeight).coerceIn(0f, 1f)
-                                        fastScrollThumbFraction = frac
+                                        dragThumbFraction = frac
                                         val targetIndex = (frac * (flatGridLabels.size - 1)).toInt()
                                         fastScrollLabel = flatGridLabels.getOrElse(targetIndex) { "" }
-                                        coroutineScope.launch { gridState.scrollToItem(targetIndex) }
+                                        scrollJob?.cancel()
+                                        scrollJob = coroutineScope.launch { gridState.scrollToItem(targetIndex) }
                                     },
                                     onVerticalDrag = { change, _ ->
                                         change.consume()
                                         val frac = (change.position.y / fastScrollTrackHeight).coerceIn(0f, 1f)
-                                        fastScrollThumbFraction = frac
+                                        dragThumbFraction = frac
                                         val targetIndex = (frac * (flatGridLabels.size - 1)).toInt()
                                         fastScrollLabel = flatGridLabels.getOrElse(targetIndex) { "" }
-                                        coroutineScope.launch { gridState.scrollToItem(targetIndex) }
+                                        scrollJob?.cancel()
+                                        scrollJob = coroutineScope.launch { gridState.scrollToItem(targetIndex) }
                                     },
                                     onDragEnd = { isFastScrolling = false },
                                     onDragCancel = { isFastScrolling = false }
                                 )
                             }
                     ) {
+                        // Subtle rail
                         Box(
                             modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .padding(end = 3.dp)
-                                .width(4.dp)
-                                .fillMaxHeight(0.85f)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                                .align(Alignment.TopEnd)
+                                .padding(end = 5.dp)
+                                .width(3.dp)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(CistaRadii.pill))
+                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                         )
+                        // Moving draggable thumb
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset { IntOffset(x = 0, y = thumbOffsetY) }
+                                .padding(end = 2.dp)
+                                .width(if (isFastScrolling) 10.dp else 7.dp)
+                                .height(44.dp)
+                                .clip(RoundedCornerShape(CistaRadii.pill))
+                                .background(
+                                    if (isFastScrolling) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.outline
+                                )
+                        )
+                    }
+
+                    // Date bubble tracking the moving thumb position
+                    if (isFastScrolling && fastScrollLabel.isNotBlank()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            shape = RoundedCornerShape(CistaRadii.pill),
+                            shadowElevation = 4.dp,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 20.dp, end = 38.dp)
+                                .offset { IntOffset(x = 0, y = thumbOffsetY) }
+                        ) {
+                            Text(
+                                text = fastScrollLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            )
+                        }
                     }
                 }
 
-                // Floating Fast-Scroll Date Bubble
-                if (isFastScrolling && fastScrollLabel.isNotBlank()) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                        shape = RoundedCornerShape(20.dp),
-                        shadowElevation = 6.dp,
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(end = 38.dp)
-                    ) {
-                        Text(
-                            text = fastScrollLabel,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                        )
-                    }
-                }
-
-                // Pinch-zoom column density feedback pill
                 if (showZoomBadge) {
                     Surface(
                         color = MaterialTheme.colorScheme.inverseSurface,
                         contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-                        shape = RoundedCornerShape(20.dp),
+                        shape = RoundedCornerShape(CistaRadii.pill),
                         shadowElevation = 4.dp,
                         modifier = Modifier
                             .align(Alignment.TopCenter)
@@ -603,7 +744,6 @@ fun GalleryScreen(
         }
     }
 
-    // Advanced Search & Filters Bottom Sheet
     if (showFiltersSheet) {
         ModalBottomSheet(onDismissRequest = { showFiltersSheet = false }) {
             Column(
@@ -619,12 +759,11 @@ fun GalleryScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Filtros y búsqueda inteligente", style = MaterialTheme.typography.titleLarge)
+                    Text("Filtros y búsqueda", style = MaterialTheme.typography.titleLarge)
                     TextButton(onClick = viewModel::clearAllFilters) { Text("Limpiar") }
                 }
 
-                // Date filter
-                Text("Fecha", fontWeight = FontWeight.SemiBold)
+                Text("Fecha", style = MaterialTheme.typography.titleSmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(
                         DateFilterPreset.ANY,
@@ -641,8 +780,7 @@ fun GalleryScreen(
                     }
                 }
 
-                // Size filter
-                Text("Tamaño de archivo", fontWeight = FontWeight.SemiBold)
+                Text("Tamaño de archivo", style = MaterialTheme.typography.titleSmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SizeFilterPreset.entries.forEach { preset ->
                         FilterChip(
@@ -653,9 +791,8 @@ fun GalleryScreen(
                     }
                 }
 
-                // Format filter
                 if (availableFormats.isNotEmpty()) {
-                    Text("Formato", fontWeight = FontWeight.SemiBold)
+                    Text("Formato", style = MaterialTheme.typography.titleSmall)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         availableFormats.forEach { fmt ->
                             FilterChip(
@@ -667,8 +804,7 @@ fun GalleryScreen(
                     }
                 }
 
-                // Nintendo DSi exclusive mark filter
-                Text("Marcador Nintendo DSi", fontWeight = FontWeight.SemiBold)
+                Text("Marcador DSi", style = MaterialTheme.typography.titleSmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = advFilters.dsiMark == null,
@@ -683,13 +819,25 @@ fun GalleryScreen(
                                     it.copy(dsiMark = if (it.dsiMark == mark) null else mark)
                                 }
                             },
-                            label = { Text("${mark.emoji} ${mark.label}") }
+                            leadingIcon = {
+                                val icon = when (mark) {
+                                    DsiMark.HEART -> Icons.Rounded.Favorite
+                                    DsiMark.CLOVER -> CistaIcons.CloverFilled
+                                    else -> Icons.Rounded.Star
+                                }
+                                val tint = when (mark) {
+                                    DsiMark.HEART -> ext.dsiHeart
+                                    DsiMark.CLOVER -> ext.dsiClover
+                                    else -> ext.dsiStar
+                                }
+                                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text(mark.label) }
                         )
                     }
                 }
 
-                // Dominant color palette filter
-                Text("Color dominante", fontWeight = FontWeight.SemiBold)
+                Text("Color dominante", style = MaterialTheme.typography.titleSmall)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -705,7 +853,7 @@ fun GalleryScreen(
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(36.dp)
                                     .clip(CircleShape)
                                     .background(Color(bucket.swatchHex))
                                     .border(
@@ -716,33 +864,31 @@ fun GalleryScreen(
                             ) {
                                 if (chosen) {
                                     Icon(
-                                        Icons.Default.Check,
+                                        Icons.Rounded.Check,
                                         contentDescription = bucket.label,
                                         tint = if (bucket == DominantColorBucket.WHITE || bucket == DominantColorBucket.YELLOW) Color.Black else Color.White,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }
-                            Text(bucket.label, style = MaterialTheme.typography.labelSmall)
+                            Text(bucket.label, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
 
-                // Camera search
                 OutlinedTextField(
                     value = advFilters.cameraQuery,
                     onValueChange = { q -> viewModel.updateFilters { it.copy(cameraQuery = q) } },
-                    label = { Text("Cámara o modelo (ej. iPhone, Samsung, Pixel)") },
+                    label = { Text("Cámara o modelo (ej. Pixel, Samsung)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 HorizontalDivider()
 
-                // Strictly On-Demand Offline Visual Recognition + Color Analyzer Card
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    shape = RoundedCornerShape(14.dp)
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    shape = RoundedCornerShape(CistaRadii.card)
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -752,16 +898,16 @@ fun GalleryScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Text("Análisis visual offline (colores + escenas)", fontWeight = FontWeight.SemiBold)
+                            Icon(Icons.Rounded.ImageSearch, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text("Análisis visual sin conexión", style = MaterialTheme.typography.titleSmall)
                         }
                         Text(
                             text = if (analysisProgress.isRunning) {
                                 "Analizando ${analysisProgress.processed}/${analysisProgress.total}: ${analysisProgress.currentFileName.orEmpty()}"
                             } else {
-                                "Analizadas $analyzedCount de ${allMedia.size} fotos/videos. Solo corre cuando tú lo pides para cuidar la batería."
+                                "Analizadas $analyzedCount de ${allMedia.size}. Solo corre bajo demanda para cuidar la batería."
                             },
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         if (analysisProgress.isRunning && analysisProgress.total > 0) {
@@ -772,9 +918,7 @@ fun GalleryScreen(
                             OutlinedButton(
                                 onClick = viewModel::stopOnDemandVisualAnalysis,
                                 modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Pausar análisis")
-                            }
+                            ) { Text("Pausar análisis") }
                         } else {
                             Button(
                                 onClick = viewModel::startOnDemandVisualAnalysis,
@@ -782,8 +926,8 @@ fun GalleryScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    if (analyzedCount < allMedia.size) "Analizar galería ahora (offline)"
-                                    else "Toda la galería está analizada"
+                                    if (analyzedCount < allMedia.size) "Analizar galería ahora"
+                                    else "Galería al día"
                                 )
                             }
                         }
@@ -836,14 +980,10 @@ fun GalleryScreen(
                         viewModel.clearSelection()
                         showAddToAlbumDialog = false
                     }
-                ) {
-                    Text("Crear y añadir")
-                }
+                ) { Text("Crear y añadir") }
             },
             dismissButton = {
-                TextButton(onClick = { showAddToAlbumDialog = false }) {
-                    Text("Cancelar")
-                }
+                TextButton(onClick = { showAddToAlbumDialog = false }) { Text("Cancelar") }
             }
         )
     }
